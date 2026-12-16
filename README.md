@@ -63,6 +63,7 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+Home, Ctrl+End | First row, last row |
 | Ctrl+Tab | Next tab |
 | Ctrl+W | Close the tab |
+| Esc | Cancel a running filter or sort |
 
 ## Speed
 
@@ -79,7 +80,6 @@ Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files we
 
 - Editing cells, replacing text and saving over the open file
 - Combining several filter conditions
-- Cancelling a sort
 - Opening UTF-16 files
 - An English interface
 
