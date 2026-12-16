@@ -20,12 +20,15 @@
 
 ## 다운로드
 
-[Releases](https://github.com/Namuk-Ko/NUEditor/releases)에서 운영체제에 맞는 파일을 받습니다. 다른 프로그램을 미리 설치할 필요는 없습니다.
+[Releases](https://github.com/Namuk-Ko/NUEditor/releases)에서 운영체제에 맞는 파일을 받습니다.
 
 | 운영체제 | 파일 | 설치 방법 |
 |---|---|---|
 | Windows 10, 11 (64비트) | `NUEditor_x.y.z_x64-setup.exe` | 실행해서 설치 |
+| Windows 무설치(포터블) | `NUEditor_x.y.z_x64-portable.zip` | 압축을 풀고 `NUEditor.exe` 실행 |
 | macOS (Intel, Apple Silicon) | `NUEditor_x.y.z_universal.dmg` | 열어서 응용 프로그램 폴더로 드래그 |
+
+무설치 버전에는 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)가 필요합니다. Windows 11에는 기본으로 있고 Windows 10에도 대부분 있습니다. 앱이 켜지지 않으면 설치 파일을 사용하세요.
 
 코드 서명을 하지 않아서 처음 실행할 때 보안 경고가 나타납니다.
 

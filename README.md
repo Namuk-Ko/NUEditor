@@ -20,12 +20,15 @@ The screenshot shows 119,384 US patents with 666 columns, from a [public patent 
 
 ## Download
 
-Get the file for your system from [Releases](https://github.com/Namuk-Ko/NUEditor/releases). You don't need to install anything else first.
+Get the file for your system from [Releases](https://github.com/Namuk-Ko/NUEditor/releases).
 
 | System | File | How to install |
 |---|---|---|
 | Windows 10, 11 (64-bit) | `NUEditor_x.y.z_x64-setup.exe` | Run it |
+| Windows, portable | `NUEditor_x.y.z_x64-portable.zip` | Unzip it and run `NUEditor.exe` |
 | macOS (Intel, Apple Silicon) | `NUEditor_x.y.z_universal.dmg` | Open it and drag the app to Applications |
+
+The portable version needs [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), which comes with Windows 11 and is already on most Windows 10 PCs. If the app does not start, use the installer.
 
 The app is not code-signed, so you will see a security warning the first time you run it.
 
