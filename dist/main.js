@@ -40,6 +40,10 @@ function blankTab() {
     applying: false,
     headerOn: true,
     quoteAware: true,
+    delim: "",        // delimiter text, or "" to detect
+    notice: null,     // { suggestion } while the delimiter looks wrong
+    noticeOff: false, // the user chose to keep the delimiter
+    delimText: null,  // what was typed for a custom delimiter, null for a preset
     filter: { col: "", op: "contains", value: "" },
     scrollTop: 0,
     scrollLeft: 0,
@@ -84,10 +88,14 @@ function paintChrome() {
   paintStatus();
   $("opt-header").checked = state.headerOn;
   $("opt-quote").checked = state.quoteAware;
+  $("opt-delim").value = state.delimText === null ? state.delim : "custom";
+  $("delim-custom").hidden = state.delimText === null;
+  $("delim-custom").value = state.delimText ?? "";
   $("opt-header").disabled = state.applying;
   $("btn-apply").disabled = state.applying;
   $("f-op").value = state.filter.op;
   $("filter").value = state.filter.value;
+  paintNotice();
   refreshColumnSelect();
   $("inspector").textContent = "";
   renderTabs();
@@ -181,7 +189,7 @@ async function openPath(path, t = null) {
     path, totalRows: 0, widths: [], order: [], hidden: new Set(), frozenThrough: -1, frozenRows: 0,
     anchor: null,
     header: null, selected: -1, activeCol: -1, selCol: -1, view: null, sort: null, meta: "",
-    scrollTop: 0, scrollLeft: 0,
+    notice: null, scrollTop: 0, scrollLeft: 0,
   });
   layout(t);
   setMessage("인덱스 생성 중...", false, t);
@@ -193,7 +201,9 @@ async function openPath(path, t = null) {
   }
   let id;
   try {
-    id = await invoke("open_file", { path, quoteAware: t.quoteAware, tab: t.id });
+    id = await invoke("open_file", {
+      path, quoteAware: t.quoteAware, delimiter: t.delim || null, tab: t.id,
+    });
   } catch (e) {
     if (gen === t.gen) setMessage(String(e), true, t);
     return;
@@ -226,7 +236,8 @@ async function pollStatus(t, gen, started) {
   const secs = ((performance.now() - started) / 1000).toFixed(2);
   t.totalRows = s.rows;
   t.gutterW = Math.max(56, 20 + 8 * s.rows.toLocaleString().length);
-  t.meta = `${s.rows.toLocaleString()} 행 | ${formatBytes(s.total)} | ${s.encoding} | 구분자 ${s.delimiter}`;
+  t.meta = `${s.rows.toLocaleString()} 행 | ${formatBytes(s.total)} | ${s.encoding} | 구분자 ${delimiterLabel(s.delimiter)}`;
+  t.notice = s.check_delimiter && !t.noticeOff ? { current: s.delimiter, suggestion: s.suggestion } : null;
   if (s.suspect_quotes) {
     setMessage("짝이 안 맞는 따옴표가 있어 행이 합쳐졌을 수 있습니다. '따옴표 인식'을 끄고 다시 열어 보세요.", true, t);
   } else {
@@ -234,8 +245,14 @@ async function pollStatus(t, gen, started) {
   }
   if (t === state) {
     paintStatus();
+    paintNotice();
     render();
   }
+}
+
+function delimiterLabel(d) {
+  const named = { "\t": "TAB", " ": "공백" }[d];
+  return named ?? d.replace(/[\x00-\x1f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
 function formatBytes(n) {
@@ -556,6 +573,65 @@ $("opt-header").addEventListener("change", () => {
 $("opt-quote").addEventListener("change", () => {
   state.quoteAware = $("opt-quote").checked;
   if (state.path) openPath(state.path, state);
+});
+
+// Typed delimiter with \t and \xHH turned into the characters they stand for.
+const unescapeDelimiter = (text) =>
+  text.replace(/\\t|\\x([0-9a-f]{2})/gi, (m, hex) => (hex ? String.fromCharCode(parseInt(hex, 16)) : "\t"));
+
+const DELIM_NAMES = { ",": "쉼표(,)", "\t": "탭", "|": "파이프(|)", ";": "세미콜론(;)", "¶": "필크로우(¶)" };
+const delimiterName = (d) => DELIM_NAMES[d] ?? `'${delimiterLabel(d)}'`;
+
+// Asks about the delimiter when the rows do not split evenly with it.
+function paintNotice() {
+  const n = state.notice;
+  $("notice").hidden = !n;
+  if (!n) return;
+  const now = `현재 구분자: ${delimiterName(n.current)}.`;
+  $("notice-text").textContent = n.suggestion
+    ? `구분자 확인이 필요합니다. ${now} 이 파일은 ${delimiterName(n.suggestion[0])} 기준으로 나누면 ${n.suggestion[1]}열로 맞습니다. 변경할까요?`
+    : `구분자 확인이 필요합니다. ${now} 이 구분자로는 열이 고르게 나뉘지 않습니다.`;
+  $("notice-ok").textContent = n.suggestion ? "변경" : "구분자 설정";
+}
+
+$("notice-ok").addEventListener("click", () => {
+  const { suggestion } = state.notice;
+  if (!suggestion) { $("opt-delim").focus(); $("opt-delim").showPicker?.(); return; }
+  const preset = [...$("opt-delim").options].some((o) => o.value === suggestion[0]);
+  setDelimiter(suggestion[0], preset ? null : delimiterLabel(suggestion[0]));
+});
+$("notice-no").addEventListener("click", () => {
+  state.notice = null;
+  state.noticeOff = true;
+  paintNotice();
+});
+
+function setDelimiter(delim, text) {
+  state.noticeOff = false;
+  state.delim = delim;
+  state.delimText = text;
+  state.filter.col = ""; // the columns change, so the old number means another one
+  if (state.path) openPath(state.path, state);
+}
+
+// Choosing "custom" only shows the input; the file reopens once one is typed.
+$("opt-delim").addEventListener("change", () => {
+  const custom = $("opt-delim").value === "custom";
+  if (!custom) { $("delim-custom").hidden = true; setDelimiter($("opt-delim").value, null); return; }
+  state.delimText = "";
+  $("delim-custom").hidden = false;
+  $("delim-custom").value = "";
+  $("delim-custom").focus();
+});
+$("delim-custom").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  const text = $("delim-custom").value;
+  const delim = unescapeDelimiter(text);
+  if (delim === "" || /["\r\n]/.test(delim)) {
+    setMessage("구분자를 입력하세요. 따옴표와 줄바꿈은 쓸 수 없습니다", true);
+    return;
+  }
+  setDelimiter(delim, text);
 });
 viewport.addEventListener("scroll", scheduleRender, { passive: true });
 window.addEventListener("resize", scheduleRender);

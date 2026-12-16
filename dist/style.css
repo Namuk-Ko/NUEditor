@@ -41,7 +41,7 @@ body {
 
 .toolbar .spacer { flex: 1; }
 
-button, select, input[type="search"], input[type="number"] {
+button, select, input[type="search"], input[type="number"], #delim-custom {
   font: inherit;
   color: var(--text);
   background: var(--surface-2);
@@ -330,3 +330,15 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .statusbar .msg.error { color: var(--danger); }
 #st-file { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hcell.filtered.colsel { box-shadow: inset 0 2px #6e96f5, inset 0 -2px var(--accent); }
+#delim-custom { width: 64px; }
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #3a3018;
+  border-bottom: 1px solid #a98324;
+}
+.notice[hidden] { display: none; }
+#notice-ok { border-color: #d9ad3c; }

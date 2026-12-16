@@ -2,6 +2,46 @@
 
 use std::borrow::Cow;
 
+/// Cell delimiter: one or more bytes in the file's encoding.
+pub struct Delim {
+    bytes: Vec<u8>,
+    /// In CP949 the second byte of a character can equal a letter, or pair up
+    /// with the next character to look like another one. Matches must then
+    /// start on a character.
+    by_char: bool,
+}
+
+impl Delim {
+    /// `bytes` must not be empty.
+    pub fn new(bytes: &[u8], cp949: bool) -> Self {
+        let by_char = cp949 && bytes.iter().any(|b| b.is_ascii_alphabetic() || !b.is_ascii());
+        Self { bytes: bytes.to_vec(), by_char }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// First delimiter in `hay`, which must start on a character.
+    fn find(&self, hay: &[u8]) -> Option<usize> {
+        let first = self.bytes[0];
+        if self.by_char {
+            let mut i = 0;
+            while i < hay.len() {
+                if hay[i..].starts_with(&self.bytes) {
+                    return Some(i);
+                }
+                i += if hay[i] > 0x80 { 2 } else { 1 };
+            }
+            return None;
+        }
+        if self.bytes.len() == 1 {
+            return memchr::memchr(first, hay);
+        }
+        memchr::memchr_iter(first, hay).find(|&p| hay[p..].starts_with(&self.bytes))
+    }
+}
+
 /// Strips one trailing `\n` and an optional `\r` before it.
 pub fn trim_eol(rec: &[u8]) -> &[u8] {
     let rec = rec.strip_suffix(b"\n").unwrap_or(rec);
@@ -10,7 +50,7 @@ pub fn trim_eol(rec: &[u8]) -> &[u8] {
 
 /// Splits a record into cell values. Quotes only open a quoted field at the
 /// start of a cell; `""` inside a quoted field is an escaped quote.
-pub fn split_record(rec: &[u8], delim: u8, quote_aware: bool) -> Vec<Vec<u8>> {
+pub fn split_record(rec: &[u8], delim: &Delim, quote_aware: bool) -> Vec<Vec<u8>> {
     spans(rec, delim, quote_aware)
         .map(|(s, e)| cell_value(&rec[s..e], quote_aware).into_owned())
         .collect()
@@ -18,24 +58,28 @@ pub fn split_record(rec: &[u8], delim: u8, quote_aware: bool) -> Vec<Vec<u8>> {
 
 /// Byte ranges of the raw cells in a record, quotes included. Always yields
 /// at least one (possibly empty) cell.
-pub fn spans(rec: &[u8], delim: u8, quote_aware: bool) -> impl Iterator<Item = (usize, usize)> + '_ {
+pub fn spans<'a>(
+    rec: &'a [u8],
+    delim: &'a Delim,
+    quote_aware: bool,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
     let mut start = Some(0);
     std::iter::from_fn(move || {
         let s = start?;
         let e = cell_end(rec, s, delim, quote_aware);
-        start = (e < rec.len()).then_some(e + 1);
+        start = (e < rec.len()).then_some(e + delim.bytes.len());
         Some((s, e))
     })
 }
 
 /// Raw bytes of cell `n`, or `None` if the record has fewer cells.
-pub fn nth_cell(rec: &[u8], delim: u8, quote_aware: bool, n: usize) -> Option<&[u8]> {
+pub fn nth_cell<'a>(rec: &'a [u8], delim: &Delim, quote_aware: bool, n: usize) -> Option<&'a [u8]> {
     spans(rec, delim, quote_aware).nth(n).map(|(s, e)| &rec[s..e])
 }
 
 /// End of the cell starting at `start`: the next delimiter outside quotes, or
 /// the end of the record.
-fn cell_end(rec: &[u8], start: usize, delim: u8, quote_aware: bool) -> usize {
+fn cell_end(rec: &[u8], start: usize, delim: &Delim, quote_aware: bool) -> usize {
     let mut i = start;
     if quote_aware && rec.get(i) == Some(&b'"') {
         i += 1;
@@ -53,7 +97,7 @@ fn cell_end(rec: &[u8], start: usize, delim: u8, quote_aware: bool) -> usize {
             }
         }
     }
-    memchr::memchr(delim, &rec[i..]).map_or(rec.len(), |p| i + p)
+    delim.find(&rec[i..]).map_or(rec.len(), |p| i + p)
 }
 
 /// Value of a raw cell: surrounding quotes removed and `""` unescaped. Text
@@ -119,8 +163,12 @@ pub fn detect_delimiter(first_record: &[u8]) -> u8 {
 mod tests {
     use super::*;
 
+    fn one(b: u8) -> Delim {
+        Delim::new(&[b], false)
+    }
+
     fn cells(rec: &str, delim: u8) -> Vec<String> {
-        split_record(rec.as_bytes(), delim, true)
+        split_record(rec.as_bytes(), &one(delim), true)
             .into_iter()
             .map(|c| String::from_utf8(c).unwrap())
             .collect()
@@ -155,7 +203,7 @@ mod tests {
 
     #[test]
     fn quote_unaware_keeps_quotes() {
-        let got = split_record(b"\"a,b\"", b',', false);
+        let got = split_record(b"\"a,b\"", &one(b','), false);
         assert_eq!(got, vec![b"\"a".to_vec(), b"b\"".to_vec()]);
     }
 
@@ -170,10 +218,29 @@ mod tests {
     #[test]
     fn nth_cell_returns_raw_bytes() {
         let rec = b"1,\"x, \"\"y\"\"\",3";
-        assert_eq!(nth_cell(rec, b',', true, 1), Some(&b"\"x, \"\"y\"\"\""[..]));
-        assert_eq!(cell_value(nth_cell(rec, b',', true, 1).unwrap(), true).as_ref(), b"x, \"y\"");
-        assert_eq!(nth_cell(rec, b',', true, 2), Some(&b"3"[..]));
-        assert_eq!(nth_cell(rec, b',', true, 3), None);
+        assert_eq!(nth_cell(rec, &one(b','), true, 1), Some(&b"\"x, \"\"y\"\"\""[..]));
+        assert_eq!(cell_value(nth_cell(rec, &one(b','), true, 1).unwrap(), true).as_ref(), b"x, \"y\"");
+        assert_eq!(nth_cell(rec, &one(b','), true, 2), Some(&b"3"[..]));
+        assert_eq!(nth_cell(rec, &one(b','), true, 3), None);
+    }
+
+    #[test]
+    fn multi_byte_delimiters() {
+        let split = |rec: &[u8], d: &[u8], cp949| split_record(rec, &Delim::new(d, cp949), true);
+        let pilcrow = "\u{b6}".as_bytes();
+        // U+00B5 shares its first byte with the pilcrow.
+        assert_eq!(split("a\u{b6}\u{b5}\u{b6}\"x\u{b6}y\"\u{b6}".as_bytes(), pilcrow, false), vec![b"a".to_vec(), "\u{b5}".into(), "x\u{b6}y".into(), b"".to_vec()]);
+        assert_eq!(split(b"a||b|c||", b"||", false), vec![&b"a"[..], b"b|c", b""]);
+    }
+
+    #[test]
+    fn cp949_delimiter_only_matches_whole_characters() {
+        // A2 D2 is the pilcrow; here it also straddles two other characters.
+        let rec = [0xB0, 0xA2, 0xD2, 0xA1, 0xA2, 0xD2, b'b'];
+        assert_eq!(split_record(&rec, &Delim::new(&[0xA2, 0xD2], true), true), vec![rec[..4].to_vec(), b"b".to_vec()]);
+        // The second byte of this character is the letter A.
+        let rec = [0x81, b'A', b'A', b'x'];
+        assert_eq!(split_record(&rec, &Delim::new(b"A", true), true), vec![vec![0x81, b'A'], b"x".to_vec()]);
     }
 
     #[test]
