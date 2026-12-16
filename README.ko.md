@@ -1,4 +1,4 @@
-# NuEditor
+# NUEditor
 
 [English](README.md) | 한국어
 
@@ -6,22 +6,22 @@
 
 CSV를 볼 때 쓸 가벼운 [EmEditor](https://www.emeditor.com/) 같은 프로그램이 하나 필요해서 개인적으로 만들었습니다.
 
-> **테스트 버전(v0.1.0)입니다.** Windows 10 환경에서 테스트했으며, macOS에서는 앱이 켜지는지만 확인했습니다. 문제를 발견하면 [Issues](https://github.com/Namuk-Ko/NuEditor/issues)에 알려 주세요.
+> **테스트 버전(v0.1.0)입니다.** Windows 10 환경에서 테스트했으며, macOS에서는 앱이 켜지는지만 확인했습니다. 문제를 발견하면 [Issues](https://github.com/Namuk-Ko/NUEditor/issues)에 알려 주세요.
 
 ![미국 특허 청구항을 "battery"로 필터하고 "electrode"를 검색한 화면](docs/screenshot.png)
 
 화면의 파일은 미국 특허 119,384건이 666개 열로 정리된 [공개 청구항 테스트셋](https://huggingface.co/datasets/AI-Growth-Lab/patents_claims_1.5m_traim_test)입니다.
 
-엑셀은 한 시트에 1,048,576행까지만 열 수 있습니다. NuEditor는 행 위치만 먼저 찾아 두고 화면에 보이는 부분만 불러옵니다. 테스트에서는 4천만 행(2.7GB) 파일을 0.29초 만에 열었습니다. 저장할 때는 항상 별도의 파일을 만들기 때문에 열어 둔 원본이 바뀌지 않고, 내용이 PC 밖으로 나가지도 않습니다.
+NUEditor는 행 위치만 먼저 찾아 두고 화면에 보이는 부분만 불러옵니다. 테스트에서는 4천만 행(2.7GB) 파일을 0.29초 만에 열었습니다. 저장할 때는 항상 별도의 파일을 만들기 때문에 열어 둔 원본이 바뀌지 않고, 내용이 PC 밖으로 나가지도 않습니다.
 
 ## 다운로드
 
-[Releases](https://github.com/Namuk-Ko/NuEditor/releases)에서 운영체제에 맞는 파일을 받습니다. 다른 프로그램을 미리 설치할 필요는 없습니다.
+[Releases](https://github.com/Namuk-Ko/NUEditor/releases)에서 운영체제에 맞는 파일을 받습니다. 다른 프로그램을 미리 설치할 필요는 없습니다.
 
 | 운영체제 | 파일 | 설치 방법 |
 |---|---|---|
-| Windows 10, 11 (64비트) | `NuEditor_x.y.z_x64-setup.exe` | 실행해서 설치 |
-| macOS (Intel, Apple Silicon) | `NuEditor_x.y.z_universal.dmg` | 열어서 응용 프로그램 폴더로 드래그 |
+| Windows 10, 11 (64비트) | `NUEditor_x.y.z_x64-setup.exe` | 실행해서 설치 |
+| macOS (Intel, Apple Silicon) | `NUEditor_x.y.z_universal.dmg` | 열어서 응용 프로그램 폴더로 드래그 |
 
 코드 서명을 하지 않아서 처음 실행할 때 보안 경고가 나타납니다.
 

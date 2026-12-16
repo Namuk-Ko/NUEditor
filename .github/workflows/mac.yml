@@ -37,7 +37,7 @@ jobs:
         run: npx tauri build --target universal-apple-darwin --bundles app,dmg
       - name: Check the bundle
         run: |
-          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/NuEditor.app
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/NUEditor.app
           codesign --verify --deep --strict --verbose=2 "$app"
           lipo "$app/Contents/MacOS/nueditor" -verify_arch arm64 x86_64
           # The app must still be running a few seconds after launch.
@@ -47,7 +47,7 @@ jobs:
           kill "$pid"
       - uses: actions/upload-artifact@v7
         with:
-          name: NuEditor-mac
+          name: NUEditor-mac
           path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
