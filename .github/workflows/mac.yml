@@ -1,0 +1,53 @@
+name: Mac build
+
+# macOS runners use up the free quota of a private repository quickly, so this
+# runs by hand, or on a pull request that changes the workflow itself.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/mac.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: npm ci
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test --locked --lib
+      - name: Build universal dmg
+        env:
+          # Ad-hoc signature: there is no Apple developer certificate, and
+          # Apple Silicon refuses to run an app with no signature at all.
+          APPLE_SIGNING_IDENTITY: "-"
+        run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+      - name: Check the bundle
+        run: |
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/NuEditor.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo "$app/Contents/MacOS/nueditor" -verify_arch arm64 x86_64
+          # The app must still be running a few seconds after launch.
+          "$app/Contents/MacOS/nueditor" & pid=$!
+          sleep 8
+          kill -0 "$pid"
+          kill "$pid"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NuEditor-mac
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
