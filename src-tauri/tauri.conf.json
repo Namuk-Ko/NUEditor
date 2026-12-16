@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "NuEditor",
+  "productName": "NUEditor",
   "version": "0.1.0",
   "identifier": "local.nueditor.app",
   "build": {
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "NuEditor",
+        "title": "NUEditor",
         "width": 1200,
         "height": 800,
         "minWidth": 800,

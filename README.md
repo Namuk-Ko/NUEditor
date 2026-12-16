@@ -1,4 +1,4 @@
-# NuEditor
+# NUEditor
 
 English | [한국어](README.ko.md)
 
@@ -6,22 +6,22 @@ An editor built for reading large, gigabyte-scale CSV data fast. You can search,
 
 I wanted something like a lightweight [EmEditor](https://www.emeditor.com/) for reading CSV files, so I built this as a personal project.
 
-> **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. The interface is in Korean for now. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NuEditor/issues).
+> **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. The interface is in Korean for now. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NUEditor/issues).
 
 ![US patent claims filtered by "battery", with "electrode" as the search text](docs/screenshot.png)
 
 The screenshot shows 119,384 US patents with 666 columns, from a [public patent claims test set](https://huggingface.co/datasets/AI-Growth-Lab/patents_claims_1.5m_traim_test).
 
-An Excel sheet holds at most 1,048,576 rows. NuEditor finds where each row starts, then loads only the part you are looking at. In our test, it opened a 2.7 GB file with 40 million rows in 0.29 seconds. Saving always creates a separate file, so the file you opened is never changed, and nothing leaves your computer.
+An Excel sheet holds at most 1,048,576 rows. NUEditor finds where each row starts, then loads only the part you are looking at. In our test, it opened a 2.7 GB file with 40 million rows in 0.29 seconds. Saving always creates a separate file, so the file you opened is never changed, and nothing leaves your computer.
 
 ## Download
 
-Get the file for your system from [Releases](https://github.com/Namuk-Ko/NuEditor/releases). You don't need to install anything else first.
+Get the file for your system from [Releases](https://github.com/Namuk-Ko/NUEditor/releases). You don't need to install anything else first.
 
 | System | File | How to install |
 |---|---|---|
-| Windows 10, 11 (64-bit) | `NuEditor_x.y.z_x64-setup.exe` | Run it |
-| macOS (Intel, Apple Silicon) | `NuEditor_x.y.z_universal.dmg` | Open it and drag the app to Applications |
+| Windows 10, 11 (64-bit) | `NUEditor_x.y.z_x64-setup.exe` | Run it |
+| macOS (Intel, Apple Silicon) | `NUEditor_x.y.z_universal.dmg` | Open it and drag the app to Applications |
 
 The app is not code-signed, so you will see a security warning the first time you run it.
 
