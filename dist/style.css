@@ -41,7 +41,7 @@ body {
 
 .toolbar .spacer { flex: 1; }
 
-button, select, input[type="search"], input[type="number"] {
+button, select, input[type="search"], input[type="number"], #delim-custom {
   font: inherit;
   color: var(--text);
   background: var(--surface-2);
