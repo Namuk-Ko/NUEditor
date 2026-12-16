@@ -1,88 +1,91 @@
 # NuEditor
 
-엑셀로 열 수 없는 큰 CSV 파일을 열어 검색하고, 필터를 걸고, 정렬하는 데스크톱 뷰어입니다. Windows와 macOS를 지원합니다.
+English | [한국어](README.ko.md)
 
-> **테스트 버전(v0.1.0)입니다.** Windows 10 PC 한 대에서만 직접 써 봤고, macOS에서는 앱이 켜지는지만 확인했습니다. 문제를 발견하면 [Issues](https://github.com/Namuk-Ko/NuEditor/issues)에 알려 주세요.
+A desktop viewer for searching, filtering and sorting CSV files that are too big for Excel. It runs on Windows and macOS.
 
-![리뷰 컬럼을 "환불"로 필터하고 "Battery"를 검색한 화면](docs/screenshot.png)
+> **This is a test version (v0.1.0).** It has only been used on one Windows 10 PC. On macOS, we have only checked that the app starts. The interface is in Korean for now. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NuEditor/issues).
 
-엑셀은 한 시트에 1,048,576행까지만 열 수 있습니다. NuEditor는 행 위치만 먼저 찾아 두고 화면에 보이는 부분만 불러옵니다. 테스트에서는 4천만 행(2.7GB) 파일을 0.29초 만에 열었습니다. 파일은 읽기만 하므로 원본이 바뀌지 않고 내용이 PC 밖으로 나가지도 않습니다.
+![The review column filtered by "환불" (refund), with "Battery" as the search text](docs/screenshot.png)
 
-## 다운로드
+An Excel sheet holds at most 1,048,576 rows. NuEditor finds where each row starts, then loads only the part you are looking at. In our test, it opened a 2.7 GB file with 40 million rows in 0.29 seconds. It only reads files, so your original is never changed, and nothing leaves your computer.
 
-[Releases](https://github.com/Namuk-Ko/NuEditor/releases)에서 운영체제에 맞는 파일을 받습니다. 다른 프로그램을 미리 설치할 필요는 없습니다.
+## Download
 
-| 운영체제 | 파일 | 설치 방법 |
+Get the file for your system from [Releases](https://github.com/Namuk-Ko/NuEditor/releases). You don't need to install anything else first.
+
+| System | File | How to install |
 |---|---|---|
-| Windows 10, 11 (64비트) | `NuEditor_x.y.z_x64-setup.exe` | 실행해서 설치 |
-| macOS (Intel, Apple Silicon) | `NuEditor_x.y.z_universal.dmg` | 열어서 응용 프로그램 폴더로 드래그 |
+| Windows 10, 11 (64-bit) | `NuEditor_x.y.z_x64-setup.exe` | Run it |
+| macOS (Intel, Apple Silicon) | `NuEditor_x.y.z_universal.dmg` | Open it and drag the app to Applications |
 
-코드 서명을 하지 않아서 처음 실행할 때 보안 경고가 나타납니다.
+The app is not code-signed, so you will see a security warning the first time you run it.
 
-- Windows: "추가 정보"를 누른 뒤 "실행"을 누릅니다.
-- macOS: 한 번 실행한 다음 시스템 설정의 "개인정보 보호 및 보안"에서 "그래도 열기"를 누릅니다.
+- Windows: click "More info", then "Run anyway".
+- macOS: try to open the app once, then go to System Settings, "Privacy & Security", and click "Open Anyway".
 
-## 기능
+## Features
 
-- 여러 파일을 탭으로 열기 (창에 끌어다 놓기 가능)
-- 파일 전체에서 텍스트 찾기
-- 포함, 정규식, 크기 비교로 필터 걸기
-- 숫자와 텍스트를 구분하는 정렬 (`1,500` 같은 값도 숫자로 처리)
-- 검색 결과와 필터 조건에 맞는 글자 강조
-- 행과 열 고정, 열 숨기기, 순서 바꾸기, 너비 조절
-- 셀이나 행 복사
-- UTF-8과 CP949(EUC-KR) 인코딩, 구분자 자동 인식
-- 따옴표 안에 쉼표나 줄바꿈이 있는 셀 처리
+- Open several files in tabs (you can drop files onto the window)
+- Search the whole file for text
+- Filter rows by text, regular expression or comparison
+- Sort numbers as numbers and text as text (values like `1,500` count as numbers)
+- Highlight search results and the text that matched the filter
+- Freeze rows and columns, and hide, reorder or resize columns
+- Copy a cell or a row
+- Detect UTF-8 or CP949 (EUC-KR) encoding and the delimiter automatically
+- Read quoted cells that contain commas or line breaks
 
-열 이름을 클릭하면 열이 선택되고 오른쪽 버튼을 누르면 정렬, 고정, 숨기기 메뉴가 열립니다.
+Click a column name to select the column. Right-click it to sort, freeze or hide it.
 
-### 단축키
+### Shortcuts
 
-macOS에서는 Ctrl 대신 Cmd를 쓸 수 있습니다.
+On macOS, you can use Cmd instead of Ctrl.
 
-| 키 | 동작 |
+| Key | Action |
 |---|---|
-| Ctrl+O | 파일 열기 |
-| Ctrl+F | 검색창으로 이동 |
-| F3, Shift+F3 | 다음 찾기, 이전 찾기 |
-| Ctrl+L | 필터 입력창으로 이동 |
-| Ctrl+G | 행 번호로 이동 |
-| Ctrl+C | 선택한 셀 복사 |
-| Ctrl+Shift+C | 선택한 행 복사 |
-| Ctrl+Home, Ctrl+End | 첫 행, 마지막 행 |
-| Ctrl+Tab | 다음 탭 |
-| Ctrl+W | 탭 닫기 |
+| Ctrl+O | Open a file |
+| Ctrl+F | Go to the search box |
+| F3, Shift+F3 | Find next, find previous |
+| Ctrl+L | Go to the filter box |
+| Ctrl+G | Go to a row number |
+| Ctrl+C | Copy the selected cell |
+| Ctrl+Shift+C | Copy the selected row |
+| Ctrl+Home, Ctrl+End | First row, last row |
+| Ctrl+Tab | Next tab |
+| Ctrl+W | Close the tab |
 
-## 속도
+## Speed
 
-| 작업 | 4천만 행 × 6열 (2.7GB) | 200만 행 × 40열 (2.4GB) |
+| Task | 40 million rows × 6 columns (2.7 GB) | 2 million rows × 40 columns (2.4 GB) |
 |---|---:|---:|
-| 열기 | 0.29초 | 0.17초 |
-| 전체 찾기 | 0.08초 | 0.07초 |
-| 필터 | 0.12\~0.60초 | 0.03\~0.08초 |
-| 정렬 | 1.27\~3.41초 | 0.09\~0.79초 |
+| Open | 0.29 s | 0.17 s |
+| Search the whole file | 0.08 s | 0.07 s |
+| Filter | 0.12 to 0.60 s | 0.03 to 0.08 s |
+| Sort | 1.27 to 3.41 s | 0.09 to 0.79 s |
 
-Ryzen 7 5800X3D, 메모리 64GB, NVMe SSD에서 측정했습니다. 파일이 이미 운영체제 캐시에 올라와 있을 때의 값이라 처음 여는 파일은 디스크 속도만큼 더 걸립니다.
+Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files were already in the operating system's cache, so opening a file for the first time takes longer, depending on your disk.
 
-## 아직 없는 기능
+## Not available yet
 
-- 셀 수정, 바꾸기, 저장
-- 필터 조건 여러 개를 함께 걸기
-- 정렬 도중 취소
-- UTF-16 파일 열기
+- Editing cells, replacing text and saving
+- Combining several filter conditions
+- Cancelling a sort
+- Opening UTF-16 files
+- An English interface
 
-## 직접 빌드하기
+## Build from source
 
-[Rust](https://rustup.rs)와 [Node.js](https://nodejs.org) 22 이상이 필요합니다. 운영체제별 준비물은 [Tauri 문서](https://v2.tauri.app/start/prerequisites/)를 참고하세요.
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 22 or later. See the [Tauri docs](https://v2.tauri.app/start/prerequisites/) for what else each system needs.
 
 ```sh
 npm ci
-npx tauri dev      # 개발용 실행
-npx tauri build    # 설치 파일 만들기
+npx tauri dev      # run for development
+npx tauri build    # build the installer
 ```
 
-엔진 테스트는 `src-tauri` 폴더에서 `cargo test`로 실행합니다.
+To test the engine, run `cargo test` in the `src-tauri` folder.
 
-## 라이선스
+## License
 
 [MIT](LICENSE)
