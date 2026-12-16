@@ -41,6 +41,8 @@ function blankTab() {
     headerOn: true,
     quoteAware: true,
     delim: "",        // delimiter text, or "" to detect
+    notice: null,     // { suggestion } while the delimiter looks wrong
+    noticeOff: false, // the user chose to keep the delimiter
     delimText: null,  // what was typed for a custom delimiter, null for a preset
     filter: { col: "", op: "contains", value: "" },
     scrollTop: 0,
@@ -93,6 +95,7 @@ function paintChrome() {
   $("btn-apply").disabled = state.applying;
   $("f-op").value = state.filter.op;
   $("filter").value = state.filter.value;
+  paintNotice();
   refreshColumnSelect();
   $("inspector").textContent = "";
   renderTabs();
@@ -186,7 +189,7 @@ async function openPath(path, t = null) {
     path, totalRows: 0, widths: [], order: [], hidden: new Set(), frozenThrough: -1, frozenRows: 0,
     anchor: null,
     header: null, selected: -1, activeCol: -1, selCol: -1, view: null, sort: null, meta: "",
-    scrollTop: 0, scrollLeft: 0,
+    notice: null, scrollTop: 0, scrollLeft: 0,
   });
   layout(t);
   setMessage("인덱스 생성 중...", false, t);
@@ -234,6 +237,7 @@ async function pollStatus(t, gen, started) {
   t.totalRows = s.rows;
   t.gutterW = Math.max(56, 20 + 8 * s.rows.toLocaleString().length);
   t.meta = `${s.rows.toLocaleString()} 행 | ${formatBytes(s.total)} | ${s.encoding} | 구분자 ${delimiterLabel(s.delimiter)}`;
+  t.notice = s.check_delimiter && !t.noticeOff ? { current: s.delimiter, suggestion: s.suggestion } : null;
   if (s.suspect_quotes) {
     setMessage("짝이 안 맞는 따옴표가 있어 행이 합쳐졌을 수 있습니다. '따옴표 인식'을 끄고 다시 열어 보세요.", true, t);
   } else {
@@ -241,6 +245,7 @@ async function pollStatus(t, gen, started) {
   }
   if (t === state) {
     paintStatus();
+    paintNotice();
     render();
   }
 }
@@ -574,7 +579,35 @@ $("opt-quote").addEventListener("change", () => {
 const unescapeDelimiter = (text) =>
   text.replace(/\\t|\\x([0-9a-f]{2})/gi, (m, hex) => (hex ? String.fromCharCode(parseInt(hex, 16)) : "\t"));
 
+const DELIM_NAMES = { ",": "쉼표(,)", "\t": "탭", "|": "파이프(|)", ";": "세미콜론(;)", "¶": "필크로우(¶)" };
+const delimiterName = (d) => DELIM_NAMES[d] ?? `'${delimiterLabel(d)}'`;
+
+// Asks about the delimiter when the rows do not split evenly with it.
+function paintNotice() {
+  const n = state.notice;
+  $("notice").hidden = !n;
+  if (!n) return;
+  const now = `현재 구분자: ${delimiterName(n.current)}.`;
+  $("notice-text").textContent = n.suggestion
+    ? `구분자 확인이 필요합니다. ${now} 이 파일은 ${delimiterName(n.suggestion[0])} 기준으로 나누면 ${n.suggestion[1]}열로 맞습니다. 변경할까요?`
+    : `구분자 확인이 필요합니다. ${now} 이 구분자로는 열이 고르게 나뉘지 않습니다.`;
+  $("notice-ok").textContent = n.suggestion ? "변경" : "구분자 설정";
+}
+
+$("notice-ok").addEventListener("click", () => {
+  const { suggestion } = state.notice;
+  if (!suggestion) { $("opt-delim").focus(); $("opt-delim").showPicker?.(); return; }
+  const preset = [...$("opt-delim").options].some((o) => o.value === suggestion[0]);
+  setDelimiter(suggestion[0], preset ? null : delimiterLabel(suggestion[0]));
+});
+$("notice-no").addEventListener("click", () => {
+  state.notice = null;
+  state.noticeOff = true;
+  paintNotice();
+});
+
 function setDelimiter(delim, text) {
+  state.noticeOff = false;
   state.delim = delim;
   state.delimText = text;
   state.filter.col = ""; // the columns change, so the old number means another one

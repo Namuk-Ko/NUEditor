@@ -1,6 +1,7 @@
 //! An opened file: memory map plus record index. Row reads and searches go
 //! straight to the mapped bytes, so memory use tracks the index, not the file.
 
+use crate::delimiter::{self, Verdict};
 use crate::{index, parse, text};
 use encoding_rs::Encoding;
 use memchr::memmem;
@@ -89,6 +90,23 @@ impl Document {
 
     pub fn delimiter(&self) -> String {
         text::decode(self.enc, self.delim.bytes())
+    }
+
+    /// Whether the delimiter in use fits the first rows of the file.
+    pub fn check_delimiter(&self) -> Verdict {
+        let mut budget = 1 << 20;
+        let mut rows = Vec::new();
+        for i in 0..self.row_count().min(300) {
+            let rec = self.record(i);
+            if rec.len() > budget || rows.len() == 200 {
+                break;
+            }
+            budget -= rec.len();
+            if !rec.is_empty() {
+                rows.push(rec);
+            }
+        }
+        delimiter::check(&rows, &self.delim, self.quote_aware, self.enc)
     }
 
     pub(crate) fn data(&self) -> &[u8] {

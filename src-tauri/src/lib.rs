@@ -1,3 +1,4 @@
+mod delimiter;
 pub mod doc;
 mod index;
 mod parse;
@@ -93,6 +94,10 @@ struct Status {
     delimiter: String,
     error: Option<String>,
     suspect_quotes: bool,
+    /// The delimiter does not seem to fit the rows.
+    check_delimiter: bool,
+    /// One that does, with the number of columns it gives.
+    suggestion: Option<(String, usize)>,
 }
 
 #[derive(Serialize)]
@@ -203,6 +208,8 @@ fn status(tab: u32, state: State<'_, AppState>) -> Result<Status, String> {
         delimiter: String::new(),
         error: None,
         suspect_quotes: false,
+        check_delimiter: false,
+        suggestion: None,
     };
     match lock(&t.job.result).as_ref() {
         None => {}
@@ -216,6 +223,14 @@ fn status(tab: u32, state: State<'_, AppState>) -> Result<Status, String> {
             s.suspect_quotes = doc.suspect_quotes;
             s.encoding = doc.enc.name().to_string();
             s.delimiter = doc.delimiter();
+            match doc.check_delimiter() {
+                delimiter::Verdict::Fits => {}
+                delimiter::Verdict::Suggest(d, columns) => {
+                    s.check_delimiter = true;
+                    s.suggestion = Some((d, columns));
+                }
+                delimiter::Verdict::Unclear => s.check_delimiter = true,
+            }
         }
     }
     Ok(s)
