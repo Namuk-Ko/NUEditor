@@ -43,6 +43,9 @@ function blankTab() {
     delim: "",        // delimiter text, or "" to detect
     notice: null,     // { suggestion } while the delimiter looks wrong
     noticeOff: false, // the user chose to keep the delimiter
+    delimUsed: ",",   // delimiter the file was read with
+    enc: "UTF-8",
+    bom: false,
     delimText: null,  // what was typed for a custom delimiter, null for a preset
     filter: { col: "", op: "contains", value: "" },
     scrollTop: 0,
@@ -235,6 +238,9 @@ async function pollStatus(t, gen, started) {
   }
   const secs = ((performance.now() - started) / 1000).toFixed(2);
   t.totalRows = s.rows;
+  t.delimUsed = s.delimiter;
+  t.enc = s.encoding;
+  t.bom = s.bom;
   t.gutterW = Math.max(56, 20 + 8 * s.rows.toLocaleString().length);
   t.meta = `${s.rows.toLocaleString()} 행 | ${formatBytes(s.total)} | ${s.encoding} | 구분자 ${delimiterLabel(s.delimiter)}`;
   t.notice = s.check_delimiter && !t.noticeOff ? { current: s.delimiter, suggestion: s.suggestion } : null;
@@ -606,6 +612,8 @@ $("notice-no").addEventListener("click", () => {
   paintNotice();
 });
 
+const validDelimiter = (d) => d !== "" && !/["\r\n]/.test(d);
+
 function setDelimiter(delim, text) {
   state.noticeOff = false;
   state.delim = delim;
@@ -627,7 +635,7 @@ $("delim-custom").addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.isComposing) return;
   const text = $("delim-custom").value;
   const delim = unescapeDelimiter(text);
-  if (delim === "" || /["\r\n]/.test(delim)) {
+  if (!validDelimiter(delim)) {
     setMessage("구분자를 입력하세요. 따옴표와 줄바꿈은 쓸 수 없습니다", true);
     return;
   }
@@ -639,10 +647,12 @@ window.addEventListener("resize", scheduleRender);
 const typing = () => /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
 
 window.addEventListener("keydown", (e) => {
+  if ($("save-dialog").open) return; // the dialog handles its own keys
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   if (e.key === "Escape" && !menu.hidden) { hideMenu(); return; }
   if (mod && key === "o") { e.preventDefault(); pickAndOpen(); }
+  else if (mod && key === "s") { e.preventDefault(); openSaveDialog(); }
   else if (mod && key === "f") { e.preventDefault(); $("search").select(); }
   else if (mod && key === "g") { e.preventDefault(); $("goto").select(); }
   else if (mod && key === "l") { e.preventDefault(); $("filter").select(); }
@@ -664,6 +674,8 @@ window.addEventListener("keydown", (e) => {
 });
 
 listen("tauri://drag-drop", (e) => {
+  // Opening switches tabs, and the save dialog is about the current one.
+  if ($("save-dialog").open) return;
   const paths = (e.payload && e.payload.paths) || [];
   for (const p of paths) openPath(p);
 });

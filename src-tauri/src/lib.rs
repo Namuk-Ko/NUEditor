@@ -2,6 +2,7 @@ mod delimiter;
 pub mod doc;
 mod index;
 mod parse;
+pub mod save;
 mod text;
 pub mod view;
 
@@ -9,6 +10,7 @@ use doc::Document;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -44,6 +46,7 @@ struct ViewState {
 /// One open file. Reopening a tab replaces the whole `Tab`, so work still
 /// running for the old file can never publish into the new one.
 struct Tab {
+    path: PathBuf,
     job: Job,
     view: Mutex<ViewState>,
     /// Bumped by every apply, clear and close; work started under an older
@@ -52,6 +55,8 @@ struct Tab {
     phase: AtomicU8,
     done: AtomicU64,
     total: AtomicU64,
+    save_done: AtomicU64,
+    save_cancel: AtomicBool,
 }
 
 const PHASE_FILTER: u8 = 1;
@@ -68,6 +73,7 @@ impl Tab {
 
     fn retire(&self) {
         self.job.cancel.store(true, Relaxed);
+        self.save_cancel.store(true, Relaxed);
         self.epoch.fetch_add(1, Relaxed);
     }
 }
@@ -91,6 +97,7 @@ struct Status {
     total: u64,
     rows: usize,
     encoding: String,
+    bom: bool,
     delimiter: String,
     error: Option<String>,
     suspect_quotes: bool,
@@ -154,6 +161,7 @@ fn open_file(
 ) -> Result<u32, String> {
     let total = std::fs::metadata(&path).map_err(|e| format!("cannot open file: {e}"))?.len();
     let new = Arc::new(Tab {
+        path: PathBuf::from(&path),
         job: Job {
             total,
             progress: AtomicU64::new(0),
@@ -165,6 +173,8 @@ fn open_file(
         phase: AtomicU8::new(0),
         done: AtomicU64::new(0),
         total: AtomicU64::new(0),
+        save_done: AtomicU64::new(0),
+        save_cancel: AtomicBool::new(false),
     });
     let id = tab.unwrap_or_else(|| state.next_id.fetch_add(1, Relaxed) + 1);
     if let Some(old) = lock(&state.tabs).insert(id, new.clone()) {
@@ -205,6 +215,7 @@ fn status(tab: u32, state: State<'_, AppState>) -> Result<Status, String> {
         total: t.job.total,
         rows: 0,
         encoding: String::new(),
+        bom: false,
         delimiter: String::new(),
         error: None,
         suspect_quotes: false,
@@ -222,6 +233,7 @@ fn status(tab: u32, state: State<'_, AppState>) -> Result<Status, String> {
             s.rows = doc.row_count();
             s.suspect_quotes = doc.suspect_quotes;
             s.encoding = doc.enc.name().to_string();
+            s.bom = doc.has_bom();
             s.delimiter = doc.delimiter();
             match doc.check_delimiter() {
                 delimiter::Verdict::Fits => {}
@@ -414,6 +426,106 @@ fn view_progress(tab: u32, state: State<'_, AppState>) -> Result<Progress, Strin
     })
 }
 
+#[tauri::command]
+async fn pick_save_path(dir: String, name: String, app: tauri::AppHandle) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_directory(dir)
+            .set_file_name(name)
+            .add_filter("CSV / TSV", &["csv", "tsv", "txt"])
+            .add_filter("All files", &["*"])
+            .blocking_save_file()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveRequest {
+    path: PathBuf,
+    delimiter: String,
+    encoding: save::Target,
+    /// Save the filter/sort result instead of the whole file.
+    view: bool,
+    /// The first file row is a header, which the result does not include.
+    header: bool,
+    allow_lossy: bool,
+}
+
+#[derive(Serialize)]
+struct SaveInfo {
+    saved: bool,
+    rows: u64,
+    lossy_rows: u64,
+    first_lossy: Option<u64>,
+    ms: u128,
+}
+
+/// Writes the tab to another file. Nothing is saved, and `saved` is false, if
+/// characters would be lost and the request does not allow it.
+#[tauri::command]
+async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> Result<SaveInfo, String> {
+    let t = state.tab(tab)?;
+    let doc = t.doc()?;
+    // Open files are mapped; replacing one would pull it from under its tab.
+    let open: Vec<PathBuf> = lock(&state.tabs).values().map(|t| t.path.clone()).collect();
+    if let Ok(target) = request.path.canonicalize() {
+        if open.iter().any(|p| p.canonicalize().is_ok_and(|p| p == target)) {
+            return Err("the file is open".into());
+        }
+    }
+    let rows = if request.view {
+        Some(lock(&t.view).rows.clone().ok_or("no filter is active")?)
+    } else {
+        None
+    };
+    t.save_done.store(0, Relaxed);
+    t.save_cancel.store(false, Relaxed);
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let options = save::Options {
+            delimiter: &request.delimiter,
+            target: request.encoding,
+            allow_lossy: request.allow_lossy,
+        };
+        let head = usize::from(request.header && doc.row_count() > 0);
+        let o = std::panic::catch_unwind(AssertUnwindSafe(|| match &rows {
+            None => save::save(&doc, &request.path, doc.row_count(), |i| i, &options, &t.save_done, &t.save_cancel),
+            Some(v) => {
+                let row_at = |i: usize| if i < head { 0 } else { v[i - head] as usize };
+                save::save(&doc, &request.path, v.len() + head, row_at, &options, &t.save_done, &t.save_cancel)
+            }
+        }))
+        .unwrap_or_else(|_| Err("internal error while saving".into()))?;
+        Ok(SaveInfo {
+            saved: o.saved,
+            rows: o.rows,
+            lossy_rows: o.lossy_rows,
+            first_lossy: o.first_lossy,
+            ms: started.elapsed().as_millis(),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Rows written so far by the running save.
+#[tauri::command]
+fn save_progress(tab: u32, state: State<'_, AppState>) -> Result<u64, String> {
+    Ok(state.tab(tab)?.save_done.load(Relaxed))
+}
+
+#[tauri::command]
+fn cancel_save(tab: u32, state: State<'_, AppState>) -> Result<(), String> {
+    state.tab(tab)?.save_cancel.store(true, Relaxed);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -429,7 +541,11 @@ pub fn run() {
             get_row_text,
             apply_view,
             clear_view,
-            view_progress
+            view_progress,
+            pick_save_path,
+            save_as,
+            save_progress,
+            cancel_save
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

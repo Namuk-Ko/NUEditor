@@ -22,6 +22,12 @@ impl Delim {
         &self.bytes
     }
 
+    /// Whether an unquoted cell with this value would be split or read back
+    /// shifted: it contains the delimiter, or ends with the start of one.
+    pub fn clashes(&self, value: &[u8]) -> bool {
+        self.find(value).is_some() || (1..self.bytes.len()).any(|k| value.ends_with(&self.bytes[..k]))
+    }
+
     /// First delimiter in `hay`, which must start on a character.
     fn find(&self, hay: &[u8]) -> Option<usize> {
         let first = self.bytes[0];

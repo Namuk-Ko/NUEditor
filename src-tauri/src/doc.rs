@@ -117,12 +117,41 @@ impl Document {
         self.starts.len()
     }
 
+    /// Row `i` cut to `MAX_RECORD_BYTES`, for reading and searching.
     pub(crate) fn record(&self, i: usize) -> &[u8] {
+        let rec = self.bytes_of(i);
+        parse::trim_eol(&rec[..rec.len().min(MAX_RECORD_BYTES)])
+    }
+
+    /// Row `i` however long it is, for saving.
+    pub(crate) fn full_record(&self, i: usize) -> &[u8] {
+        parse::trim_eol(self.bytes_of(i))
+    }
+
+    /// Bytes of row `i` in the file, without touching the file.
+    pub(crate) fn record_len(&self, i: usize) -> usize {
+        let end = self.starts.get(i + 1).map_or(self.data().len(), |&e| e as usize);
+        end - self.starts[i] as usize
+    }
+
+    /// Whether the file starts with a byte order mark.
+    pub fn has_bom(&self) -> bool {
+        self.data().starts_with(b"\xEF\xBB\xBF")
+    }
+
+    fn bytes_of(&self, i: usize) -> &[u8] {
         let data = self.data();
-        let start = self.starts[i] as usize;
         let end = self.starts.get(i + 1).map_or(data.len(), |&e| e as usize);
-        let end = end.min(start + MAX_RECORD_BYTES);
-        parse::trim_eol(&data[start..end])
+        &data[self.starts[i] as usize..end]
+    }
+
+    pub(crate) fn cell_spans<'a>(&'a self, rec: &'a [u8]) -> impl Iterator<Item = (usize, usize)> + 'a {
+        parse::spans(rec, &self.delim, self.quote_aware)
+    }
+
+    /// Whether the first row ends with CRLF.
+    pub(crate) fn uses_crlf(&self) -> bool {
+        !self.starts.is_empty() && self.bytes_of(0).ends_with(b"\r\n")
     }
 
     /// Returns decoded cells for rows `[start, start + count)`, clipped to the
