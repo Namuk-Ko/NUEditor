@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NuEditor</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="toolbar">
+    <button id="btn-open" title="Ctrl+O">열기</button>
+    <label class="check"><input type="checkbox" id="opt-header" checked /> 첫 행 헤더</label>
+    <label class="check"><input type="checkbox" id="opt-quote" checked /> 따옴표 인식</label>
+    <div class="spacer"></div>
+    <input id="goto" type="number" min="1" placeholder="행 이동 (Ctrl+G)" />
+    <input id="search" type="search" placeholder="검색 (Ctrl+F, Enter 다음, Shift+Enter 이전)" />
+    <button id="btn-prev" title="이전 찾기 (Shift+F3)">이전</button>
+    <button id="btn-find" title="다음 찾기 (F3)">다음</button>
+  </header>
+  <nav id="tabs" class="tabs" aria-label="열린 파일"></nav>
+  <div class="filter-bar" id="filter-bar">
+    <label for="f-col">필터</label>
+    <select id="f-col" title="대상 컬럼"></select>
+    <select id="f-op" title="조건">
+      <option value="contains">포함</option>
+      <option value="regex">정규식</option>
+      <option value="eq">=</option>
+      <option value="ne">!=</option>
+      <option value="gt">&gt;</option>
+      <option value="ge">&gt;=</option>
+      <option value="lt">&lt;</option>
+      <option value="le">&lt;=</option>
+    </select>
+    <input id="filter" type="text" spellcheck="false" placeholder="값 (Ctrl+L)  예: 서울, ^user_1, 1000" />
+    <button id="btn-apply">적용</button>
+    <button id="btn-clear">해제</button>
+    <span class="hint">헤더 클릭: 열 선택, 우클릭: 메뉴 (정렬, 고정, 숨기기, 복사)</span>
+  </div>
+  <div class="progress" id="progress"><div class="bar" id="progress-bar"></div></div>
+
+  <main id="viewport" class="viewport" tabindex="0">
+    <div id="canvas" class="canvas">
+      <div id="head" class="head"></div>
+      <div id="rows" class="rows"></div>
+    </div>
+    <div id="empty" class="empty">파일을 열거나 창에 끌어다 놓으세요.</div>
+  </main>
+
+  <section id="inspector" class="inspector" aria-label="선택한 셀"></section>
+  <footer class="statusbar">
+    <span id="st-file">파일 없음</span>
+    <span id="st-msg" class="msg"></span>
+    <span id="st-meta"></span>
+  </footer>
+  <div id="menu" class="menu" role="menu" hidden></div>
+  <script src="grid.js"></script>
+  <script src="menu.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

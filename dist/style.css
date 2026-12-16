@@ -1,0 +1,332 @@
+:root {
+  --bg: #12151c;
+  --surface: #1a1e27;
+  --surface-2: #232836;
+  --border: #2d3343;
+  --text: #e4e7ef;
+  --text-muted: #8d94a8;
+  --accent: #4fb3a9;
+  --accent-soft: rgba(79, 179, 169, 0.16);
+  --danger: #e0726b;
+  --row-h: 24px;
+  --head-h: 28px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Pretendard", "Noto Sans KR", sans-serif;
+  font-size: 13px;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbar .spacer { flex: 1; }
+
+button, select, input[type="search"], input[type="number"] {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  height: 28px;
+  padding: 0 10px;
+}
+
+button, select { cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+#search { width: 260px; }
+#goto { width: 150px; }
+
+.filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
+}
+
+/* Marks that the grid shows a filter/sort result, not the whole file. */
+.filter-bar.active { border-left-color: var(--accent); }
+.filter-bar label { color: var(--text-muted); }
+.filter-bar .hint { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+
+#filter {
+  flex: 1;
+  min-width: 120px;
+  font: 12px ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  height: 28px;
+  padding: 0 10px;
+}
+
+#f-col { max-width: 180px; }
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 12px 0;
+  overflow-x: auto;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs:empty { display: none; }
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tab.active { color: var(--text); background: var(--surface); border-top: 2px solid var(--accent); }
+.tab .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab .close {
+  height: 20px;
+  width: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+}
+.tab .close:hover { color: var(--text); background: var(--border); }
+
+.hcell[data-col] { cursor: default; }
+.hcell.colsel { color: var(--text); background: var(--surface-2); box-shadow: inset 0 -2px var(--accent); }
+.cell.colsel { background: rgba(79, 179, 169, 0.07); }
+
+/* Sort button: visible on hover, always when the column is sorted. */
+.sortbtn {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  width: 18px;
+  text-align: center;
+  font-size: 10px;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+.hcell:hover .sortbtn { opacity: 0.6; }
+.sortbtn:hover { opacity: 1 !important; color: var(--text); }
+.sortbtn.on { opacity: 1; color: var(--accent); }
+.hcell[data-col] { padding-right: 28px; }
+
+/* Frozen columns stay put while scrolling sideways; frozen rows sit in the
+   sticky header. Both need opaque backgrounds to cover what scrolls under. */
+.cell.frozen { z-index: 1; background: var(--bg); }
+.row:hover .cell.frozen { background: var(--surface); }
+.row.selected .cell.frozen { background: #1a3134; }
+.hcell.frozen { z-index: 1; }
+.frozen-edge { border-right: 2px solid var(--accent) !important; }
+.head .row { background: var(--bg); }
+.head .row.selected { background: #1a3134; }
+.row.pinned-edge { border-bottom: 2px solid var(--accent); }
+
+/* Search hits: yellow. Filter matches: blue. Current search hit: orange.
+   The cell is tinted as well, as an inset shadow so frozen cells stay opaque. */
+mark { color: #10131a; background: #ffd92e; border-radius: 2px; padding: 2px 0; }
+mark.f { background: #7fb5ff; }
+.cell.active mark:not(.f) { background: #ff9333; box-shadow: 0 0 0 1px #fff; }
+.cell.hit { box-shadow: inset 0 0 0 100vmax rgba(255, 217, 46, 0.14); }
+.cell.fhit { box-shadow: inset 0 0 0 100vmax rgba(127, 181, 255, 0.13); }
+.cell.active.hit { outline: 2px solid #ff9333; outline-offset: -2px; }
+.hcell.filtered { color: #a9c1ff; box-shadow: inset 0 2px #6e96f5; }
+/* A dot rather than a text badge, so narrow columns keep their name visible. */
+.hcell.filtered::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: #6e96f5;
+}
+
+.menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.menu .item {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  text-align: left;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+}
+.menu .item:hover:not(:disabled) { background: var(--accent-soft); }
+.menu .item .hint { color: var(--text-muted); font-size: 12px; }
+.menu .sep { height: 1px; margin: 4px 6px; background: var(--border); }
+
+/* Resize handle on each header cell's right edge. */
+.grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+}
+.grip:hover { background: var(--accent); opacity: 0.6; }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none; }
+.hcell[data-col]:hover { color: var(--text); }
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.progress { height: 2px; background: transparent; }
+.progress .bar { height: 100%; width: 0; background: var(--accent); transition: width 0.1s linear; }
+
+.viewport {
+  position: relative;
+  flex: 1;
+  overflow: auto;
+  outline: none;
+}
+
+/* clip (not hidden) keeps the row layer from growing the scroll area
+   without turning the canvas into a scroll container, so sticky still works. */
+.canvas { position: relative; overflow: clip; }
+
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: var(--head-h);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.rows { position: absolute; left: 0; }
+
+.row {
+  position: absolute;
+  left: 0;
+  height: var(--row-h);
+  border-bottom: 1px solid rgba(45, 51, 67, 0.5);
+}
+
+.row:hover { background: var(--surface); }
+.row.selected { background: var(--accent-soft); }
+
+.cell, .hcell {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+  line-height: var(--row-h);
+  border-right: 1px solid rgba(45, 51, 67, 0.5);
+}
+
+.hcell {
+  line-height: var(--head-h);
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface);
+}
+
+.cell.active { outline: 1px solid var(--accent); outline-offset: -1px; }
+.cell.loading { color: var(--text-muted); }
+
+.gutter {
+  z-index: 2;
+  text-align: right;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.inspector {
+  max-height: 120px;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.inspector:not(:empty) { padding: 8px 12px; }
+
+.statusbar {
+  display: flex;
+  gap: 16px;
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.statusbar .msg { flex: 1; }
+.statusbar .msg.error { color: var(--danger); }
+#st-file { max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hcell.filtered.colsel { box-shadow: inset 0 2px #6e96f5, inset 0 -2px var(--accent); }
