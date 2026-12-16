@@ -11,6 +11,19 @@
     <button id="btn-open" title="Ctrl+O">열기</button>
     <label class="check"><input type="checkbox" id="opt-header" checked /> 첫 행 헤더</label>
     <label class="check"><input type="checkbox" id="opt-quote" checked /> 따옴표 인식</label>
+    <label class="check">구분자
+      <select id="opt-delim" title="열을 나누는 문자">
+        <option value="">자동</option>
+        <option value=",">쉼표 (,)</option>
+        <option value="&#9;">탭 (TSV)</option>
+        <option value="|">파이프 (|)</option>
+        <option value=";">세미콜론 (;)</option>
+        <option value="¶">필크로우 (¶)</option>
+        <option value="custom">직접 입력</option>
+      </select>
+    </label>
+    <input id="delim-custom" type="text" maxlength="16" spellcheck="false" hidden
+      placeholder="예: ^, ||" title="구분자를 입력하고 Enter. 안 보이는 문자는 \t, \x01처럼 입력" aria-label="구분자 직접 입력" />
     <div class="spacer"></div>
     <input id="goto" type="number" min="1" placeholder="행 이동 (Ctrl+G)" />
     <input id="search" type="search" placeholder="검색 (Ctrl+F, Enter 다음, Shift+Enter 이전)" />

@@ -138,10 +138,12 @@ async fn pick_file(app: tauri::AppHandle) -> Option<String> {
 }
 
 /// Opens `path` in a new tab, or in place of tab `tab`. Returns the tab id.
+/// Without `delimiter` the delimiter is detected.
 #[tauri::command]
 fn open_file(
     path: String,
     quote_aware: bool,
+    delimiter: Option<String>,
     tab: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<u32, String> {
@@ -166,7 +168,11 @@ fn open_file(
     std::thread::spawn(move || {
         let job = &new.job;
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            Document::open(&path, quote_aware, &job.progress, &job.cancel)
+            let mut doc = Document::open(&path, quote_aware, &job.progress, &job.cancel)?;
+            if let Some(d) = &delimiter {
+                doc.set_delimiter(d)?;
+            }
+            Ok(doc)
         }))
         .unwrap_or_else(|_| Err("internal error while indexing".into()))
         .map(Arc::new);
@@ -209,10 +215,7 @@ fn status(tab: u32, state: State<'_, AppState>) -> Result<Status, String> {
             s.rows = doc.row_count();
             s.suspect_quotes = doc.suspect_quotes;
             s.encoding = doc.enc.name().to_string();
-            s.delimiter = match doc.delim {
-                b'\t' => "TAB".into(),
-                d => (d as char).to_string(),
-            };
+            s.delimiter = doc.delimiter();
         }
     }
     Ok(s)

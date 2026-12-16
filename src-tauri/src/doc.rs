@@ -21,7 +21,7 @@ const ROW_CHAR_BUDGET: usize = 32_000;
 pub struct Document {
     mmap: Option<Mmap>,
     starts: Vec<u64>,
-    pub delim: u8,
+    delim: parse::Delim,
     pub quote_aware: bool,
     pub enc: &'static Encoding,
     /// Quote-aware indexing looks wrong: the file ends inside a quote or a
@@ -69,7 +69,26 @@ impl Document {
                 parse::detect_delimiter(first)
             })
             .unwrap_or(b',');
+        let delim = parse::Delim::new(&[delim], enc == encoding_rs::EUC_KR);
         Ok(Self { mmap, starts, delim, quote_aware, enc, suspect_quotes })
+    }
+
+    /// Replaces the detected delimiter. Rows do not depend on it, so the index
+    /// stays valid.
+    pub fn set_delimiter(&mut self, text: &str) -> Result<(), String> {
+        let (bytes, _, unmappable) = self.enc.encode(text);
+        if text.is_empty() || text.contains(['"', '\n', '\r']) {
+            return Err("unsupported delimiter".into());
+        }
+        if unmappable {
+            return Err(format!("the delimiter does not exist in {}", self.enc.name()));
+        }
+        self.delim = parse::Delim::new(&bytes, self.enc == encoding_rs::EUC_KR);
+        Ok(())
+    }
+
+    pub fn delimiter(&self) -> String {
+        text::decode(self.enc, self.delim.bytes())
     }
 
     pub(crate) fn data(&self) -> &[u8] {
@@ -103,7 +122,7 @@ impl Document {
     fn display_cells(&self, i: usize, max_chars: usize) -> Vec<String> {
         let mut budget = ROW_CHAR_BUDGET;
         let mut cells = Vec::new();
-        for cell in parse::split_record(self.record(i), self.delim, self.quote_aware) {
+        for cell in parse::split_record(self.record(i), &self.delim, self.quote_aware) {
             if budget == 0 {
                 cells.push("...".to_string());
                 break;
@@ -117,7 +136,7 @@ impl Document {
 
     /// Every cell of row `i`, fully decoded with no display cut, for copying.
     pub fn full_cells(&self, i: usize) -> Vec<String> {
-        parse::split_record(self.record(i), self.delim, self.quote_aware)
+        parse::split_record(self.record(i), &self.delim, self.quote_aware)
             .iter()
             .map(|c| text::decode(self.enc, c))
             .collect()
@@ -126,7 +145,7 @@ impl Document {
     /// Raw bytes of cell `col` in row `i` (quotes included), borrowed from the
     /// map; `None` if the row has fewer cells.
     pub(crate) fn cell_raw(&self, i: usize, col: usize) -> Option<&[u8]> {
-        parse::nth_cell(self.record(i), self.delim, self.quote_aware, col)
+        parse::nth_cell(self.record(i), &self.delim, self.quote_aware, col)
     }
 
     /// Finds the first position at or after `from` in `view` (a list of file
@@ -293,6 +312,32 @@ mod tests {
         let (doc, path) = doc_from(b"id,text\r\n1,\"a\nb\"\r\n2,c\r\n");
         assert_eq!(doc.row_count(), 3);
         assert_eq!(doc.rows(1, 5, 100), vec![vec!["1", "a\nb"], vec!["2", "c"]]);
+        drop(doc);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn delimiter_can_be_set_after_opening() {
+        // The title line has commas only, so detection picks the wrong one.
+        let (mut doc, path) = doc_from("report, 2026, draft\nid\tname\n1\tkim\n".as_bytes());
+        assert_eq!(doc.rows(2, 1, 100), vec![vec!["1\tkim"]]);
+        doc.set_delimiter("\t").unwrap();
+        assert_eq!(doc.rows(2, 1, 100), vec![vec!["1", "kim"]]);
+        for bad in ["", "\"", "a\n"] {
+            assert!(doc.set_delimiter(bad).is_err());
+        }
+        drop(doc);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn pilcrow_delimiter_in_cp949() {
+        let bytes = text::encode(encoding_rs::EUC_KR, "이름\u{b6}도시\n홍길동\u{b6}서울\n");
+        let (mut doc, path) = doc_from(&bytes);
+        doc.set_delimiter("\u{b6}").unwrap();
+        assert_eq!(doc.rows(1, 1, 100), vec![vec!["홍길동", "서울"]]);
+        assert_eq!(doc.delimiter(), "\u{b6}");
+        assert!(doc.set_delimiter("\u{1F600}").is_err());
         drop(doc);
         std::fs::remove_file(path).unwrap();
     }
