@@ -4,7 +4,7 @@ English | [한국어](README.ko.md)
 
 An editor built for reading large, gigabyte-scale CSV data fast. You can search, filter and sort, and save the result with another delimiter or encoding, on Windows and macOS. Editing cells is not available yet.
 
-I wanted something like a lightweight EmEditor for reading CSV files, so I built this as a personal project. It is not affiliated with EmEditor.
+I wanted something like a lightweight [EmEditor](https://www.emeditor.com/) for reading CSV files, so I built this as a personal project.
 
 > **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. The interface is in Korean for now. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NuEditor/issues).
 

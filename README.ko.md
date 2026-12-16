@@ -4,7 +4,7 @@
 
 대용량(GB 단위) CSV 데이터를 빠르게 읽기 위한 에디터입니다. 검색, 필터, 정렬을 지원하고 구분자나 인코딩을 바꿔 새 파일로 저장할 수 있습니다. Windows와 macOS에서 쓸 수 있으며 셀 편집 기능은 아직 없습니다.
 
-CSV를 볼 때 쓸 가벼운 EmEditor 같은 프로그램이 하나 필요해서 개인적으로 만들었습니다. EmEditor와 관련된 공식 제품은 아닙니다.
+CSV를 볼 때 쓸 가벼운 [EmEditor](https://www.emeditor.com/) 같은 프로그램이 하나 필요해서 개인적으로 만들었습니다.
 
 > **테스트 버전(v0.1.0)입니다.** Windows 10 환경에서 테스트했으며, macOS에서는 앱이 켜지는지만 확인했습니다. 문제를 발견하면 [Issues](https://github.com/Namuk-Ko/NuEditor/issues)에 알려 주세요.
 
