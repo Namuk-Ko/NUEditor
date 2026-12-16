@@ -2,6 +2,7 @@
 //! `cargo run --release --example bench -- <path>`.
 
 use nueditor_lib::doc::Document;
+use nueditor_lib::matcher::Matcher;
 use nueditor_lib::view::{self, Filter, Op};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Instant;
@@ -13,6 +14,7 @@ fn main() {
     let n = doc.row_count();
     println!("index: {n} rows in {:.2}s", t.elapsed().as_secs_f64());
 
+    let exact = |v: &str| Matcher::new(doc.enc, v, true).expect("bad text");
     for &r in &[0, n / 2, n.saturating_sub(40)] {
         let t = Instant::now();
         let rows = doc.rows(r, 40, 2000);
@@ -20,15 +22,15 @@ fn main() {
     }
 
     let t = Instant::now();
-    let hit = doc.find("FINDME_LAST", 0);
+    let hit = doc.find(&exact("FINDME_LAST"), 0);
     println!("find FINDME_LAST: {hit:?} in {:.2}s", t.elapsed().as_secs_f64());
     if let Some(h) = hit {
         println!("  row = {:?}", doc.rows(h, 1, 200));
     }
     let t = Instant::now();
-    println!("find 제주 from 1: {:?} in {:.2}s", doc.find("제주", 1), t.elapsed().as_secs_f64());
+    println!("find 제주 from 1: {:?} in {:.2}s", doc.find(&exact("제주"), 1), t.elapsed().as_secs_f64());
     let t = Instant::now();
-    println!("find missing: {:?} in {:.2}s", doc.find("NO_SUCH_TEXT_XYZ", 0), t.elapsed().as_secs_f64());
+    println!("find missing: {:?} in {:.2}s", doc.find(&exact("NO_SUCH_TEXT_XYZ"), 0), t.elapsed().as_secs_f64());
 
     if std::env::args().nth(2).as_deref() != Some("--view") {
         return;

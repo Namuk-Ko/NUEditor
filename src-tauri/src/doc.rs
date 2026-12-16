@@ -2,9 +2,9 @@
 //! straight to the mapped bytes, so memory use tracks the index, not the file.
 
 use crate::delimiter::{self, Verdict};
+use crate::matcher::Matcher;
 use crate::{index, parse, text};
 use encoding_rs::Encoding;
-use memchr::memmem;
 use memmap2::Mmap;
 use rayon::prelude::*;
 use std::fs::File;
@@ -196,18 +196,9 @@ impl Document {
     }
 
     /// Finds the first position at or after `from` in `view` (a list of file
-    /// rows, e.g. a filter result) whose row contains `query`, wrapping.
-    pub fn find_in_view(&self, query: &str, view: &[u32], from: usize) -> Option<usize> {
-        if query.is_empty() || view.is_empty() {
-            return None;
-        }
-        let needle = text::encode(self.enc, query);
-        let finder = memmem::Finder::new(&needle);
-        let verify = self.enc != encoding_rs::UTF_8;
-        let matches = |r: &u32| {
-            let rec = self.record(*r as usize);
-            finder.find(rec).is_some() && (!verify || text::decode(self.enc, rec).contains(query))
-        };
+    /// rows, e.g. a filter result) whose row matches, wrapping.
+    pub fn find_in_view(&self, m: &Matcher, view: &[u32], from: usize) -> Option<usize> {
+        let matches = |r: &u32| m.is_match(self.record(*r as usize));
         let from = from.min(view.len());
         view[from..]
             .par_iter()
@@ -217,17 +208,8 @@ impl Document {
     }
 
     /// Like `find_in_view` but searching backwards from just before `from`.
-    pub fn find_in_view_back(&self, query: &str, view: &[u32], from: usize) -> Option<usize> {
-        if query.is_empty() || view.is_empty() {
-            return None;
-        }
-        let needle = text::encode(self.enc, query);
-        let finder = memmem::Finder::new(&needle);
-        let verify = self.enc != encoding_rs::UTF_8;
-        let matches = |r: &u32| {
-            let rec = self.record(*r as usize);
-            finder.find(rec).is_some() && (!verify || text::decode(self.enc, rec).contains(query))
-        };
+    pub fn find_in_view_back(&self, m: &Matcher, view: &[u32], from: usize) -> Option<usize> {
+        let matches = |r: &u32| m.is_match(self.record(*r as usize));
         let from = from.min(view.len());
         view[..from]
             .par_iter()
@@ -235,62 +217,62 @@ impl Document {
             .or_else(|| view[from..].par_iter().position_last(matches).map(|p| p + from))
     }
 
-    /// Finds the last row before `before_row` containing `query`, wrapping to
-    /// the end of the file.
-    pub fn find_back(&self, query: &str, before_row: usize) -> Option<usize> {
-        if query.is_empty() || self.row_count() == 0 {
-            return None;
-        }
-        let needle = text::encode(self.enc, query);
-        let len = self.data().len();
-        let end = self.starts.get(before_row).map_or(len, |&s| s as usize);
-        self.rfind_row(&needle, query, 0, end)
-            .or_else(|| self.rfind_row(&needle, query, end, len))
+    /// Finds the first row at or after `from_row` that matches, wrapping to
+    /// the top of the file.
+    pub fn find(&self, m: &Matcher, from_row: usize) -> Option<usize> {
+        let n = self.row_count();
+        let from = from_row.min(n);
+        let first = |lo, hi| self.windows(lo, hi).into_par_iter().find_map_first(|(a, b)| self.first_in(m, a, b));
+        first(from, n).or_else(|| first(0, from))
     }
 
-    fn rfind_row(&self, needle: &[u8], query: &str, lo: usize, mut hi: usize) -> Option<usize> {
-        let verify = self.enc != encoding_rs::UTF_8;
-        loop {
-            let hit = rfind_bytes(self.data(), needle, lo, hi)?;
-            let row = self.row_of(hit as u64);
-            if !verify || text::decode(self.enc, self.record(row)).contains(query) {
+    /// Finds the last row before `before_row` that matches, wrapping to the
+    /// end of the file.
+    pub fn find_back(&self, m: &Matcher, before_row: usize) -> Option<usize> {
+        let n = self.row_count();
+        let end = before_row.min(n);
+        let last = |lo, hi| {
+            self.windows(lo, hi).into_par_iter().find_map_last(|(a, b)| {
+                let mut hit = None;
+                let mut row = a;
+                while let Some(r) = self.first_in(m, row, b) {
+                    hit = Some(r);
+                    row = r + 1;
+                }
+                hit
+            })
+        };
+        last(0, end).or_else(|| last(end, n))
+    }
+
+    /// Splits rows `[lo, hi)` into row ranges of about `SEARCH_WINDOW` bytes.
+    /// They end between rows, so no match is cut by a window edge.
+    fn windows(&self, lo: usize, hi: usize) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut a = lo;
+        while a < hi {
+            let stop = self.starts[a] + SEARCH_WINDOW as u64;
+            let b = (a + self.starts[a..hi].partition_point(|&s| s < stop)).max(a + 1);
+            out.push((a, b));
+            a = b;
+        }
+        out
+    }
+
+    /// First matching row in `[a, b)`, scanning their bytes in one go.
+    fn first_in(&self, m: &Matcher, mut a: usize, b: usize) -> Option<usize> {
+        let data = self.data();
+        let end = self.starts.get(b).map_or(data.len(), |&s| s as usize);
+        while a < b {
+            let lo = self.starts[a] as usize;
+            let pos = (lo + m.candidate(&data[lo..end])?) as u64;
+            let row = a + self.starts[a..b].partition_point(|&s| s <= pos) - 1;
+            if m.confirm(self.record(row)) {
                 return Some(row);
             }
-            hi = self.starts[row] as usize;
+            a = row + 1;
         }
-    }
-
-    /// Row containing byte offset `pos`.
-    fn row_of(&self, pos: u64) -> usize {
-        self.starts.partition_point(|&s| s <= pos).saturating_sub(1)
-    }
-
-    /// Finds the first row at or after `from_row` whose bytes contain `query`,
-    /// wrapping to the top of the file. Case-sensitive.
-    pub fn find(&self, query: &str, from_row: usize) -> Option<usize> {
-        if query.is_empty() || self.row_count() == 0 {
-            return None;
-        }
-        let needle = text::encode(self.enc, query);
-        let len = self.data().len();
-        // Past the last row means "wrap": the forward pass is empty.
-        let from = self.starts.get(from_row).map_or(len, |&s| s as usize);
-        self.find_row(&needle, query, from, len)
-            .or_else(|| self.find_row(&needle, query, 0, from.min(len)))
-    }
-
-    /// Row of the first match starting in `[lo, hi)`. In CP949 a trail byte
-    /// can equal an ASCII letter, so byte hits are confirmed on decoded text.
-    fn find_row(&self, needle: &[u8], query: &str, mut lo: usize, hi: usize) -> Option<usize> {
-        let verify = self.enc != encoding_rs::UTF_8;
-        loop {
-            let hit = find_bytes(self.data(), needle, lo, hi)?;
-            let row = self.row_of(hit as u64);
-            if !verify || text::decode(self.enc, self.record(row)).contains(query) {
-                return Some(row);
-            }
-            lo = self.starts.get(row + 1).map_or(hi, |&s| s as usize);
-        }
+        None
     }
 }
 
@@ -299,39 +281,6 @@ fn truncate(s: String, max_chars: usize) -> String {
         Some((cut, _)) => format!("{}...", &s[..cut]),
         None => s,
     }
-}
-
-/// First occurrence of `needle` starting in `[lo, hi)`, searched in parallel
-/// windows that overlap by `needle.len() - 1` bytes.
-fn find_bytes(data: &[u8], needle: &[u8], lo: usize, hi: usize) -> Option<usize> {
-    if lo >= hi {
-        return None;
-    }
-    let finder = memmem::Finder::new(needle);
-    let windows = (hi - lo).div_ceil(SEARCH_WINDOW);
-    (0..windows).into_par_iter().find_map_first(|w| {
-        let start = lo + w * SEARCH_WINDOW;
-        let stop = (start + SEARCH_WINDOW).min(hi);
-        let end = (stop + needle.len() - 1).min(data.len());
-        finder.find(&data[start..end]).map(|p| start + p).filter(|&p| p < stop)
-    })
-}
-
-/// Last occurrence of `needle` starting in `[lo, hi)`, searched in parallel
-/// windows. A window's slice ends `needle.len() - 1` bytes past its stop, so
-/// any match found in it starts before the stop.
-fn rfind_bytes(data: &[u8], needle: &[u8], lo: usize, hi: usize) -> Option<usize> {
-    if lo >= hi || needle.is_empty() {
-        return None;
-    }
-    let finder = memmem::FinderRev::new(needle);
-    let windows = (hi - lo).div_ceil(SEARCH_WINDOW);
-    (0..windows).into_par_iter().find_map_last(|w| {
-        let start = lo + w * SEARCH_WINDOW;
-        let stop = (start + SEARCH_WINDOW).min(hi);
-        let end = (stop + needle.len() - 1).min(data.len());
-        finder.rfind(&data[start..end]).map(|p| start + p)
-    })
 }
 
 #[cfg(test)]
@@ -394,7 +343,7 @@ mod tests {
         let (doc, path) = doc_from(b"");
         assert_eq!(doc.row_count(), 0);
         assert!(doc.rows(0, 10, 100).is_empty());
-        assert_eq!(doc.find("x", 0), None);
+        assert_eq!(doc.find(&exact(&doc, "x"), 0), None);
         drop(doc);
         std::fs::remove_file(path).unwrap();
     }
@@ -402,10 +351,10 @@ mod tests {
     #[test]
     fn find_moves_forward_then_wraps() {
         let (doc, path) = doc_from(b"h\nfoo\nbar\nfoo\n");
-        assert_eq!(doc.find("foo", 0), Some(1));
-        assert_eq!(doc.find("foo", 2), Some(3));
-        assert_eq!(doc.find("foo", 4), Some(1));
-        assert_eq!(doc.find("zzz", 0), None);
+        assert_eq!(doc.find(&exact(&doc, "foo"), 0), Some(1));
+        assert_eq!(doc.find(&exact(&doc, "foo"), 2), Some(3));
+        assert_eq!(doc.find(&exact(&doc, "foo"), 4), Some(1));
+        assert_eq!(doc.find(&exact(&doc, "zzz"), 0), None);
         drop(doc);
         std::fs::remove_file(path).unwrap();
     }
@@ -414,7 +363,7 @@ mod tests {
     fn find_in_cp949_file() {
         let bytes = text::encode(encoding_rs::EUC_KR, "이름,도시\n홍길동,서울\n");
         let (doc, path) = doc_from(&bytes);
-        assert_eq!(doc.find("서울", 0), Some(1));
+        assert_eq!(doc.find(&exact(&doc, "서울"), 0), Some(1));
         assert_eq!(doc.rows(1, 1, 100), vec![vec!["홍길동", "서울"]]);
         drop(doc);
         std::fs::remove_file(path).unwrap();
@@ -427,7 +376,7 @@ mod tests {
         assert_eq!(syllable[1], b'A');
         let bytes = text::encode(encoding_rs::EUC_KR, "h\n갂\nA\n");
         let (doc, path) = doc_from(&bytes);
-        assert_eq!(doc.find("A", 0), Some(2));
+        assert_eq!(doc.find(&exact(&doc, "A"), 0), Some(2));
         drop(doc);
         std::fs::remove_file(path).unwrap();
     }
@@ -456,10 +405,10 @@ mod tests {
     fn find_in_view_follows_view_order_and_wraps() {
         let (doc, path) = doc_from(b"h\nfoo\nbar\nfoo\nbaz\n");
         let view = [4, 3, 2, 1];
-        assert_eq!(doc.find_in_view("foo", &view, 0), Some(1));
-        assert_eq!(doc.find_in_view("foo", &view, 2), Some(3));
-        assert_eq!(doc.find_in_view("baz", &view, 1), Some(0));
-        assert_eq!(doc.find_in_view("zzz", &view, 0), None);
+        assert_eq!(doc.find_in_view(&exact(&doc, "foo"), &view, 0), Some(1));
+        assert_eq!(doc.find_in_view(&exact(&doc, "foo"), &view, 2), Some(3));
+        assert_eq!(doc.find_in_view(&exact(&doc, "baz"), &view, 1), Some(0));
+        assert_eq!(doc.find_in_view(&exact(&doc, "zzz"), &view, 0), None);
         drop(doc);
         std::fs::remove_file(path).unwrap();
     }
@@ -467,25 +416,16 @@ mod tests {
     #[test]
     fn find_back_moves_backward_then_wraps() {
         let (doc, path) = doc_from(b"h\nfoo\nbar\nfoo\n");
-        assert_eq!(doc.find_back("foo", 3), Some(1));
-        assert_eq!(doc.find_back("foo", 1), Some(3));
-        assert_eq!(doc.find_back("foo", 4), Some(3));
-        assert_eq!(doc.find_back("zzz", 2), None);
+        assert_eq!(doc.find_back(&exact(&doc, "foo"), 3), Some(1));
+        assert_eq!(doc.find_back(&exact(&doc, "foo"), 1), Some(3));
+        assert_eq!(doc.find_back(&exact(&doc, "foo"), 4), Some(3));
+        assert_eq!(doc.find_back(&exact(&doc, "zzz"), 2), None);
         let view = [3, 2, 1, 0];
-        assert_eq!(doc.find_in_view_back("foo", &view, 3), Some(2));
-        assert_eq!(doc.find_in_view_back("foo", &view, 1), Some(0));
-        assert_eq!(doc.find_in_view_back("foo", &view, 0), Some(2));
+        assert_eq!(doc.find_in_view_back(&exact(&doc, "foo"), &view, 3), Some(2));
+        assert_eq!(doc.find_in_view_back(&exact(&doc, "foo"), &view, 1), Some(0));
+        assert_eq!(doc.find_in_view_back(&exact(&doc, "foo"), &view, 0), Some(2));
         drop(doc);
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn rfind_bytes_across_window_boundary() {
-        let mut data = vec![b'.'; SEARCH_WINDOW - 2];
-        data.extend_from_slice(b"needle..");
-        data.extend(vec![b'.'; SEARCH_WINDOW]);
-        assert_eq!(rfind_bytes(&data, b"needle", 0, data.len()), Some(SEARCH_WINDOW - 2));
-        assert_eq!(rfind_bytes(&data, b"needle", 0, SEARCH_WINDOW - 2), None);
     }
 
     #[test]
@@ -505,10 +445,49 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    fn exact(doc: &Document, value: &str) -> Matcher {
+        Matcher::new(doc.enc, value, true).unwrap()
+    }
+
     #[test]
-    fn find_bytes_across_window_boundary() {
-        let mut data = vec![b'.'; SEARCH_WINDOW - 2];
-        data.extend_from_slice(b"needle");
-        assert_eq!(find_bytes(&data, b"needle", 0, data.len()), Some(SEARCH_WINDOW - 2));
+    fn find_ignores_case_unless_asked() {
+        for enc in [encoding_rs::UTF_8, encoding_rs::EUC_KR] {
+            let (doc, path) = doc_from(&text::encode(enc, "서울\nBATTERY\nbattery\nБ\n"));
+            assert_eq!(doc.enc, enc);
+            let any = |v: &str| Matcher::new(enc, v, false).unwrap();
+            assert_eq!(doc.find(&any("battery"), 0), Some(1));
+            assert_eq!(doc.find(&exact(&doc, "battery"), 0), Some(2));
+            assert_eq!(doc.find_back(&any("Battery"), 0), Some(2));
+            assert_eq!(doc.find(&any("б"), 0), Some(3));
+            assert_eq!(doc.find(&exact(&doc, "б"), 0), None);
+            drop(doc);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn find_in_a_file_of_several_windows() {
+        // 45 MB: rows of 1000 bytes, with hits on both sides of a window edge.
+        let edge = SEARCH_WINDOW / 1000;
+        let hits = [edge - 1, edge, edge + 1, 44_999];
+        let mut bytes = Vec::with_capacity(45_000_000);
+        for i in 0..45_000 {
+            let word: &[u8] = if hits.contains(&i) { b"needle" } else { b"noodle" };
+            bytes.resize(bytes.len() + 993, b'.');
+            bytes.extend(word);
+            bytes.push(b'\n');
+        }
+        let (doc, path) = doc_from(&bytes);
+        let m = exact(&doc, "needle");
+        let mut forward = vec![doc.find(&m, 0).unwrap()];
+        while let Some(r) = doc.find(&m, forward[forward.len() - 1] + 1).filter(|&r| r > forward[forward.len() - 1]) {
+            forward.push(r);
+        }
+        assert_eq!(forward, hits);
+        assert_eq!(doc.find_back(&m, 44_999), Some(edge + 1));
+        assert_eq!(doc.find_back(&m, edge), Some(edge - 1));
+        assert_eq!(doc.find_back(&m, 0), Some(44_999));
+        drop(doc);
+        std::fs::remove_file(path).unwrap();
     }
 }

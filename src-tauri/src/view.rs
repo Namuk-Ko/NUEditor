@@ -2,6 +2,7 @@
 //! parallel and return file rows, so nothing is copied up front.
 
 use crate::doc::Document;
+use crate::matcher::Matcher;
 use crate::{parse, text};
 use encoding_rs::{Encoding, UTF_8};
 use rayon::prelude::*;
@@ -38,9 +39,9 @@ pub struct Filter {
 }
 
 enum Pattern {
+    Literal(Box<Matcher>),
     RegexBytes(Box<regex::bytes::Regex>),
-    /// For CP949: an optional quick test on the bytes, then the decoded text.
-    RegexText(Option<Box<regex::bytes::Regex>>, Box<regex::Regex>),
+    RegexText(Box<regex::Regex>),
     Num(Op, f64),
     Text(Op, String),
 }
@@ -48,25 +49,13 @@ enum Pattern {
 impl Pattern {
     fn new(enc: &'static Encoding, f: &Filter) -> Result<Self, String> {
         Ok(match f.op {
-            Op::Contains => {
-                let flags = if f.match_case { "" } else { "(?i)" };
-                let literal = format!("{flags}{}", regex::escape(&f.value));
-                if enc == UTF_8 {
-                    Pattern::RegexBytes(Box::new(regex::bytes::Regex::new(&literal).map_err(|e| e.to_string())?))
-                } else {
-                    Pattern::RegexText(
-                        byte_test(enc, &f.value, f.match_case).map(Box::new),
-                        Box::new(regex::Regex::new(&literal).map_err(|e| e.to_string())?),
-                    )
-                }
-            }
+            Op::Contains => Pattern::Literal(Box::new(Matcher::new(enc, &f.value, f.match_case)?)),
             Op::Regex if enc == UTF_8 => Pattern::RegexBytes(Box::new(
                 regex::bytes::Regex::new(&f.value).map_err(|e| format!("invalid regex: {e}"))?,
             )),
-            Op::Regex => Pattern::RegexText(
-                None,
-                Box::new(regex::Regex::new(&f.value).map_err(|e| format!("invalid regex: {e}"))?),
-            ),
+            Op::Regex => Pattern::RegexText(Box::new(
+                regex::Regex::new(&f.value).map_err(|e| format!("invalid regex: {e}"))?,
+            )),
             op => {
                 if f.column.is_none() {
                     return Err("choose a column to compare".into());
@@ -81,10 +70,9 @@ impl Pattern {
 
     fn matches(&self, enc: &'static Encoding, bytes: &[u8]) -> bool {
         match self {
+            Pattern::Literal(m) => m.is_match(bytes),
             Pattern::RegexBytes(re) => re.is_match(bytes),
-            Pattern::RegexText(quick, re) => {
-                quick.as_ref().is_none_or(|q| q.is_match(bytes)) && re.is_match(&text::decode(enc, bytes))
-            }
+            Pattern::RegexText(re) => re.is_match(&text::decode(enc, bytes)),
             Pattern::Num(op, v) => match parse_num(bytes) {
                 // Finite numbers only, so this never fails; -0 equals 0.
                 Some(x) => holds(*op, x.partial_cmp(v).unwrap_or(Ordering::Equal)),
@@ -101,21 +89,6 @@ impl Pattern {
             }
         }
     }
-}
-
-/// A byte pattern that every cell containing `value` passes, to skip decoding
-/// the rest. It can also pass others: a CP949 trail byte can equal an ASCII
-/// letter. None if case is ignored and `value` has a non-ASCII letter with
-/// case, whose other case has unrelated bytes, or if it has U+FFFD, which
-/// stands for any invalid byte.
-fn byte_test(enc: &'static Encoding, value: &str, match_case: bool) -> Option<regex::bytes::Regex> {
-    let has_case = |c: char| !c.to_lowercase().eq([c]) || !c.to_uppercase().eq([c]);
-    if value.contains('\u{fffd}') || !match_case && value.chars().any(|c| !c.is_ascii() && has_case(c)) {
-        return None;
-    }
-    let bytes: String = text::encode(enc, value).iter().map(|b| format!("\\x{b:02x}")).collect();
-    let flags = if match_case { "(?-u)" } else { "(?i-u)" };
-    regex::bytes::Regex::new(&format!("{flags}{bytes}")).ok()
 }
 
 fn holds(op: Op, ord: Ordering) -> bool {

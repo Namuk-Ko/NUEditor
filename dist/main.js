@@ -364,6 +364,7 @@ const rowNumber = (id) => id - offset() + 1;
 async function findNext(backward = false) {
   const t = state;
   const query = $("search").value;
+  const matchCase = $("search-case").checked;
   if (!query || dataRows() === 0 || t.id === null) return;
   const cacheGen = t.cacheGen;
   const inView = t.view !== null;
@@ -375,10 +376,10 @@ async function findNext(backward = false) {
   $("btn-prev").disabled = true;
   setMessage("검색 중...", false, t);
   try {
-    let hit = await invoke("find", { tab: t.id, query, fromRow: from + off, view: inView, backward });
+    let hit = await invoke("find", { tab: t.id, query, fromRow: from + off, view: inView, backward, matchCase });
     // A match in the header row does not count; search on past it.
     if (hit !== null && hit < off) {
-      hit = await invoke("find", { tab: t.id, query, fromRow: backward ? 0 : off, view: false, backward });
+      hit = await invoke("find", { tab: t.id, query, fromRow: backward ? 0 : off, view: false, backward, matchCase });
     }
     if (cacheGen !== t.cacheGen) {
       if (t.msg === "검색 중...") setMessage("", false, t);
@@ -396,12 +397,13 @@ async function findNext(backward = false) {
     // Point at the matching cell too: in a wide file it is often off screen.
     const { ids, rows } = await invoke("get_rows", { tab: t.id, start: hit, count: 1, view: inView });
     if (t !== state || cacheGen !== t.cacheGen) return;
-    const col = t.lay.shown.find((c) => (rows[0]?.[c] ?? "").includes(query)) ?? -1;
+    const re = textPattern(query, matchCase);
+    const col = t.lay.shown.find((c) => occurrences(rows[0]?.[c] ?? "", re).length > 0) ?? -1;
     select(d, col, rows[0] ? { id: ids[0], cells: rows[0] } : null);
     scrollToRow(d);
     scrollToColumn(col);
   } catch (e) {
-    setMessage(String(e), true, t);
+    setMessage(`검색 오류: ${errorText(e)}`, true, t);
   } finally {
     $("btn-find").disabled = false;
     $("btn-prev").disabled = false;
@@ -441,10 +443,7 @@ function appliedFilter(f) {
   const col = f.col === "" ? null : Number(f.col);
   let re = null;
   if (f.op === "contains") {
-    // The backend folds case the same way, so every match gets its mark.
-    // Cells are shown up to 2000 characters, so a longer value has nothing to
-    // mark, and a huge pattern would throw while drawing.
-    if (f.value.length <= 4000) re = new RegExp(f.value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"), f.matchCase ? "gu" : "giu");
+    re = textPattern(f.value, f.matchCase);
   } else if (f.op === "regex") {
     // The backend uses Rust regex; JS accepts nearly all of it. Without a
     // working translation the rows still show, just without marks.
@@ -462,6 +461,7 @@ function errorText(e) {
   const s = String(e);
   if (s.startsWith("invalid regex: ")) return `정규식 오류: ${s.slice(15)}`;
   if (s === "choose a column to compare") return "비교 조건은 대상 컬럼을 골라야 합니다";
+  if (s === "text is too long") return "글자가 너무 깁니다";
   return s;
 }
 
@@ -584,6 +584,7 @@ $("f-case").addEventListener("change", readFilter);
 $("search").addEventListener("keydown", (e) => { if (e.key === "Enter") findNext(e.shiftKey); });
 // Matches in visible cells are highlighted while typing.
 $("search").addEventListener("input", scheduleRender);
+$("search-case").addEventListener("change", scheduleRender);
 $("goto").addEventListener("keydown", (e) => { if (e.key === "Enter") gotoRow(); });
 $("opt-header").addEventListener("change", () => {
   state.headerOn = $("opt-header").checked;
