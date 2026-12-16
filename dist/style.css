@@ -16,6 +16,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0;
@@ -30,6 +31,7 @@ body {
   overflow: hidden;
 }
 
+.toolbar, .filter-bar { flex-wrap: wrap; white-space: nowrap; }
 .toolbar {
   display: flex;
   align-items: center;
@@ -69,9 +71,10 @@ input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
 }
 
 /* Marks that the grid shows a filter/sort result, not the whole file. */
-.filter-bar.active { border-left-color: var(--accent); }
+.filter-bar.active { border-left-color: #6e96f5; }
 .filter-bar label { color: var(--text-muted); }
-.filter-bar .hint { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+.filter-bar .hint { color: var(--text-muted); font-size: 12px; }
+@media (max-width: 1100px) { .filter-bar .hint { display: none; } }
 
 #filter {
   flex: 1;
@@ -340,7 +343,6 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   background: #3a3018;
   border-bottom: 1px solid #a98324;
 }
-.notice[hidden] { display: none; }
 #notice-ok { border-color: #d9ad3c; }
 
 .save-dialog {
@@ -355,8 +357,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .save-dialog h2 { margin: 0 0 16px; font-size: 16px; }
 .save-dialog label:not(.check) { display: block; margin-top: 12px; color: var(--text-muted); }
 .save-dialog select, #save-custom { display: block; width: 100%; margin-top: 4px; }
-#save-custom[hidden], #save-view-row[hidden] { display: none; }
 #save-view-row { margin-top: 16px; }
+.save-hint { margin: 14px 0 0; color: var(--text-muted); }
 .save-note { min-height: 20px; margin: 14px 0; color: var(--text-muted); }
 .save-note.error { color: var(--danger); }
 .save-buttons { display: flex; justify-content: flex-end; gap: 8px; }

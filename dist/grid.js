@@ -179,6 +179,22 @@ function clipStart(text, range, c) {
   return Math.max(0, range[0] - LEAD_CHARS);
 }
 
+// The parts of `ranges` that no range in `over` covers.
+function outside(ranges, over) {
+  const out = [];
+  for (const [s, e, cls] of ranges) {
+    let pos = s;
+    for (const [a, b] of over) {
+      if (b <= pos) continue;
+      if (a >= e) break;
+      if (a > pos) out.push([pos, a, cls]);
+      pos = b;
+    }
+    if (pos < e) out.push([pos, e, cls]);
+  }
+  return out;
+}
+
 // Fills `el` with `text`, wrapping search hits and filter matches in <mark>.
 // Where the two overlap the search hit wins. A long cell starts just before
 // its first match, or the match would sit out of sight past the cell edge.
@@ -192,7 +208,7 @@ function fillHighlighted(el, text, query, c) {
   }
   el.classList.add(found.length > 0 ? "hit" : "fhit");
   let pos = clipStart(shown, found[0] ?? filtered[0], c);
-  const ranges = [...found, ...filtered].sort((a, b) => a[0] - b[0]);
+  const ranges = [...found, ...outside(filtered, found)].sort((a, b) => a[0] - b[0]);
   el.textContent = pos > 0 ? "…" : "";
   for (const [s, e, cls] of ranges) {
     if (s < pos) continue;
@@ -297,21 +313,27 @@ function render() {
 // `row` can be passed when the caller has it and the cache may not.
 function select(d, col, row = d >= 0 ? getRow(source(d)) : null) {
   state.selected = d;
+  state.selRow = row;
   state.activeCol = col;
   if (col >= 0) state.selCol = -1;
-  $("inspector").textContent = row && col >= 0
-    ? `${rowNumber(row.id).toLocaleString()}행 / ${columnLabel(col)}: ${row.cells[col] ?? ""}`
-    : "";
+  paintInspector();
   scheduleRender();
+}
+
+// The bottom panel: the selected cell in full, or the selected column.
+function paintInspector() {
+  const { selRow: row, activeCol: c, selCol } = state;
+  $("inspector").textContent = row && c >= 0
+    ? `${rowNumber(row.id).toLocaleString()}행 / ${columnLabel(c)}: ${row.cells[c] ?? ""}`
+    : selCol >= 0 ? `${columnLabel(selCol)} 열 선택` : "";
 }
 
 // Header click: selects the whole column and makes it the filter target.
 function selectColumn(c) {
   state.selCol = c;
-  state.activeCol = -1;
+  clearSelection(state);
   state.filter.col = String(c);
   refreshColumnSelect();
-  $("inspector").textContent = `${columnLabel(c)} 열 선택`;
   scheduleRender();
 }
 

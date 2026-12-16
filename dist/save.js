@@ -17,12 +17,14 @@ function openSaveDialog() {
   const t = (target = state);
   const known = [...$("save-delim").options].some((o) => o.value === t.delimUsed);
   $("save-delim").value = known ? t.delimUsed : "custom";
-  $("save-custom").value = known ? "" : delimiterLabel(t.delimUsed);
+  $("save-custom").value = known ? "" : escapeDelimiter(t.delimUsed);
   $("save-custom").hidden = known;
   $("save-enc").value = t.enc === "EUC-KR" ? "cp949" : t.bom ? "utf8bom" : "utf8";
   $("save-view-row").hidden = t.view === null;
   $("save-view").checked = t.view !== null;
   if (t.view) $("save-view-count").textContent = `${t.view.count.toLocaleString()}행`;
+  const moved = t.order.some((c, i) => c !== i);
+  $("save-cols").hidden = t.hidden.size === 0 && !moved;
   saveNote("");
   askLoss(null);
   saveDialog.showModal();
@@ -48,7 +50,7 @@ async function newRequest(t) {
   const custom = $("save-delim").value === "custom";
   const delimiter = custom ? unescapeDelimiter($("save-custom").value) : $("save-delim").value;
   if (!validDelimiter(delimiter)) {
-    saveNote("구분자를 입력하세요. 따옴표와 줄바꿈은 쓸 수 없습니다", true);
+    saveNote(BAD_DELIMITER, true);
     return null;
   }
   const dir = t.path.slice(0, t.path.length - baseName(t.path).length);
@@ -59,28 +61,41 @@ async function newRequest(t) {
 
 async function runSave() {
   const t = target;
+  if ($("save-ok").disabled) return;
   lockSave(true);
   try {
     const request = lossy ? { ...lossy, allowLossy: true } : await newRequest(t);
     if (!request) return;
     askLoss(null);
     const info = await writeFile(t, request);
-    const count = info.lossy_rows.toLocaleString();
+    const lost = lossyPlace(t, info);
     if (!info.saved) {
       askLoss(request);
       const enc = $("save-enc").selectedOptions[0].textContent;
-      const first = info.first_lossy === null ? 0 : rowNumber(info.first_lossy);
-      saveNote(`${enc}(으)로 옮길 수 없는 글자가 ${count}개 행에 있어 저장하지 않았습니다 (첫 위치: ${first > 0 ? `${first.toLocaleString()}행` : "헤더"}). 대체 문자(? 등)로 바꿔서 저장할까요?`, true);
+      saveNote(`${enc} 인코딩에 없는 글자가 있어 저장하지 않았습니다 (${lost}). 대체 문자(? 등)로 바꿔서 저장할까요?`, true);
       return;
     }
-    const lost = info.lossy_rows > 0 ? `, 글자가 바뀐 행 ${count}개` : "";
-    setMessage(`저장 완료: ${baseName(request.path)} (${info.rows.toLocaleString()}행, ${(info.ms / 1000).toFixed(2)}초${lost})`, false, t);
+    const rows = (info.rows - offset(t)).toLocaleString();
+    const changed = info.lossy_rows > 0 ? `, 글자가 바뀐 곳: ${lost}` : "";
+    setMessage(`저장했습니다: ${baseName(request.path)} (${rows}행, ${(info.ms / 1000).toFixed(2)}초${changed})`, false, t);
     saveDialog.close();
   } catch (e) {
-    saveNote(saveErrorText(e), String(e) !== "cancelled");
+    const cancelled = String(e) === "cancelled";
+    saveNote(cancelled ? "저장을 취소했습니다" : errorText(e), !cancelled);
   } finally {
     lockSave(false);
   }
+}
+
+// Where characters do not fit the encoding, e.g. "헤더, 3개 행, 첫 행 12".
+function lossyPlace(t, info) {
+  if (info.lossy_rows === 0) return "";
+  const inHeader = t.headerOn && info.first_lossy === 0;
+  const rows = info.lossy_rows - (inHeader ? 1 : 0);
+  const parts = inHeader ? ["헤더"] : [];
+  if (rows > 0) parts.push(`${rows.toLocaleString()}개 행`);
+  if (!inHeader) parts.push(`첫 위치 ${rowNumber(info.first_lossy).toLocaleString()}행`);
+  return parts.join(", ");
 }
 
 async function writeFile(t, request) {
@@ -99,15 +114,6 @@ async function writeFile(t, request) {
   }
 }
 
-function saveErrorText(e) {
-  const s = String(e);
-  if (s === "cancelled") return "저장을 취소했습니다";
-  if (s === "the file is open") return "지금 열려 있는 파일에는 덮어쓸 수 없습니다. 다른 이름을 골라 주세요";
-  if (s === "the delimiter does not exist in the encoding of the open file") return "이 구분자는 원본 파일의 인코딩에 없는 문자라 쓸 수 없습니다";
-  if (s === "the delimiter does not exist in this encoding") return "이 구분자는 선택한 인코딩으로 저장할 수 없습니다";
-  return `저장하지 못했습니다: ${s}`;
-}
-
 function closeSaveDialog() {
   if (saving) invoke("cancel_save", { tab: saving.id }).catch(() => {});
   else if (!$("save-ok").disabled) saveDialog.close(); // else the file picker is open
@@ -115,6 +121,7 @@ function closeSaveDialog() {
 
 $("btn-save").addEventListener("click", openSaveDialog);
 $("save-ok").addEventListener("click", runSave);
+onEnter("save-custom", runSave);
 $("save-cancel").addEventListener("click", closeSaveDialog);
 // Escape while saving cancels the save and keeps the dialog for the message.
 saveDialog.addEventListener("cancel", (e) => { e.preventDefault(); closeSaveDialog(); });
@@ -124,4 +131,6 @@ $("save-delim").addEventListener("change", () => {
   if (custom) $("save-custom").focus();
 });
 // A changed setting makes the pending question obsolete.
-saveDialog.addEventListener("change", () => { if (lossy) { askLoss(null); saveNote(""); } });
+for (const type of ["input", "change"]) {
+  saveDialog.addEventListener(type, () => { if (lossy) { askLoss(null); saveNote(""); } });
+}

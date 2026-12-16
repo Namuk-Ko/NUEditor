@@ -9,6 +9,7 @@ pub mod view;
 
 use doc::Document;
 use matcher::Matcher;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
-use tauri::State;
+use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 const MAX_CELL_CHARS: usize = 2000;
@@ -84,6 +85,8 @@ impl Tab {
 struct AppState {
     tabs: Mutex<HashMap<u32, Arc<Tab>>>,
     next_id: AtomicU32,
+    /// Saves under way; closing the app waits for them to clean up.
+    saving: Arc<AtomicU32>,
 }
 
 impl AppState {
@@ -136,12 +139,13 @@ struct Progress {
 }
 
 #[tauri::command]
-async fn pick_file(app: tauri::AppHandle) -> Option<String> {
+async fn pick_file(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
+            .set_parent(&window)
             .add_filter("CSV / TSV", &["csv", "tsv", "txt"])
-            .add_filter("All files", &["*"])
+            .add_filter("모든 파일", &["*"])
             .blocking_pick_file()
             .and_then(|p| p.into_path().ok())
             .map(|p| p.to_string_lossy().into_owned())
@@ -322,12 +326,15 @@ async fn find(
 
 /// Full text of one file row, for copying (display rows are cut).
 #[tauri::command]
-fn get_row_text(tab: u32, row: usize, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+async fn get_row_text(tab: u32, row: usize, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let doc = state.tab(tab)?.doc()?;
     if row >= doc.row_count() {
         return Err("row out of range".into());
     }
-    Ok(doc.full_cells(row))
+    if !doc.can_copy(row) {
+        return Err("the row is too long to copy".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || doc.full_cells(row)).await.map_err(|e| e.to_string())
 }
 
 /// Filters and/or sorts the tab's file. The last filter result is kept, so a
@@ -419,6 +426,22 @@ fn clear_view(tab: u32, state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// Stops a running filter or sort; the result shown before it stays.
+#[tauri::command]
+fn cancel_view(tab: u32, state: State<'_, AppState>) -> Result<(), String> {
+    state.tab(tab)?.epoch.fetch_add(1, Relaxed);
+    Ok(())
+}
+
+/// Position of file row `row` in the filter/sort result, if it is there.
+#[tauri::command]
+async fn locate(tab: u32, row: u32, state: State<'_, AppState>) -> Result<Option<usize>, String> {
+    let rows = lock(&state.tab(tab)?.view).rows.clone().ok_or("no filter is active")?;
+    tauri::async_runtime::spawn_blocking(move || rows.par_iter().position_any(|&r| r == row))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn view_progress(tab: u32, state: State<'_, AppState>) -> Result<Progress, String> {
     let t = state.tab(tab)?;
@@ -434,14 +457,15 @@ fn view_progress(tab: u32, state: State<'_, AppState>) -> Result<Progress, Strin
 }
 
 #[tauri::command]
-async fn pick_save_path(dir: String, name: String, app: tauri::AppHandle) -> Option<String> {
+async fn pick_save_path(dir: String, name: String, app: tauri::AppHandle, window: tauri::WebviewWindow) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
+            .set_parent(&window)
             .set_directory(dir)
             .set_file_name(name)
             .add_filter("CSV / TSV", &["csv", "tsv", "txt"])
-            .add_filter("All files", &["*"])
+            .add_filter("모든 파일", &["*"])
             .blocking_save_file()
             .and_then(|p| p.into_path().ok())
             .map(|p| p.to_string_lossy().into_owned())
@@ -473,6 +497,33 @@ struct SaveInfo {
     ms: u128,
 }
 
+/// Counts a save as under way for as long as it lives.
+struct Saving(Arc<AtomicU32>);
+
+impl Saving {
+    fn start(count: &Arc<AtomicU32>) -> Self {
+        count.fetch_add(1, Relaxed);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+/// Cancels running saves and gives them a moment to delete their files.
+fn stop_saves(state: &AppState) {
+    for t in lock(&state.tabs).values() {
+        t.save_cancel.store(true, Relaxed);
+    }
+    let started = Instant::now();
+    while state.saving.load(Relaxed) > 0 && started.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Writes the tab to another file. Nothing is saved, and `saved` is false, if
 /// characters would be lost and the request does not allow it.
 #[tauri::command]
@@ -481,10 +532,9 @@ async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> 
     let doc = t.doc()?;
     // Open files are mapped; replacing one would pull it from under its tab.
     let open: Vec<PathBuf> = lock(&state.tabs).values().map(|t| t.path.clone()).collect();
-    if let Ok(target) = request.path.canonicalize() {
-        if open.iter().any(|p| p.canonicalize().is_ok_and(|p| p == target)) {
-            return Err("the file is open".into());
-        }
+    // By file identity, as one file can be reached through several paths.
+    if open.iter().any(|p| same_file::is_same_file(p, &request.path).unwrap_or(false)) {
+        return Err("the file is open".into());
     }
     let rows = if request.view {
         Some(lock(&t.view).rows.clone().ok_or("no filter is active")?)
@@ -493,7 +543,9 @@ async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> 
     };
     t.save_done.store(0, Relaxed);
     t.save_cancel.store(false, Relaxed);
+    let saving = Saving::start(&state.saving);
     tauri::async_runtime::spawn_blocking(move || {
+        let _saving = saving;
         let started = Instant::now();
         let options = save::Options {
             delimiter: &request.delimiter,
@@ -548,12 +600,19 @@ pub fn run() {
             get_row_text,
             apply_view,
             clear_view,
+            cancel_view,
+            locate,
             view_progress,
             pick_save_path,
             save_as,
             save_progress,
             cancel_save
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                stop_saves(&app.state::<AppState>());
+            }
+        });
 }

@@ -33,7 +33,7 @@ pub struct Filter {
     pub column: Option<usize>,
     pub op: Op,
     pub value: String,
-    /// For `Contains` only; the other operators always match case.
+    /// For every operator except the ordering ones.
     #[serde(default)]
     pub match_case: bool,
 }
@@ -42,7 +42,9 @@ enum Pattern {
     Literal(Box<Matcher>),
     RegexBytes(Box<regex::bytes::Regex>),
     RegexText(Box<regex::Regex>),
-    Num(Op, f64),
+    /// Equal (or, if true, not equal): as numbers when both are, else as text.
+    Same(bool, Option<f64>, Box<Matcher>),
+    Num(Op, f64, Vec<u8>),
     Text(Op, String),
 }
 
@@ -51,17 +53,29 @@ impl Pattern {
         Ok(match f.op {
             Op::Contains => Pattern::Literal(Box::new(Matcher::new(enc, &f.value, f.match_case)?)),
             Op::Regex if enc == UTF_8 => Pattern::RegexBytes(Box::new(
-                regex::bytes::Regex::new(&f.value).map_err(|e| format!("invalid regex: {e}"))?,
+                regex::bytes::RegexBuilder::new(&f.value)
+                    .case_insensitive(!f.match_case)
+                    .build()
+                    .map_err(|e| format!("invalid regex: {e}"))?,
             )),
             Op::Regex => Pattern::RegexText(Box::new(
-                regex::Regex::new(&f.value).map_err(|e| format!("invalid regex: {e}"))?,
+                regex::RegexBuilder::new(&f.value)
+                    .case_insensitive(!f.match_case)
+                    .build()
+                    .map_err(|e| format!("invalid regex: {e}"))?,
             )),
             op => {
                 if f.column.is_none() {
                     return Err("choose a column to compare".into());
                 }
-                match parse_num(f.value.as_bytes()) {
-                    Some(v) => Pattern::Num(op, v),
+                let num = parse_num(f.value.as_bytes());
+                if matches!(op, Op::Eq | Op::Ne) {
+                    let num = num.filter(|_| !is_code(f.value.as_bytes()));
+                    let text = Matcher::whole(enc, &f.value, f.match_case)?;
+                    return Ok(Pattern::Same(op == Op::Ne, num, Box::new(text)));
+                }
+                match num {
+                    Some(v) => Pattern::Num(op, v, f.value.clone().into_bytes()),
                     None => Pattern::Text(op, f.value.clone()),
                 }
             }
@@ -73,12 +87,17 @@ impl Pattern {
             Pattern::Literal(m) => m.is_match(bytes),
             Pattern::RegexBytes(re) => re.is_match(bytes),
             Pattern::RegexText(re) => re.is_match(&text::decode(enc, bytes)),
-            Pattern::Num(op, v) => match parse_num(bytes) {
-                // Finite numbers only, so this never fails; -0 equals 0.
-                Some(x) => holds(*op, x.partial_cmp(v).unwrap_or(Ordering::Equal)),
-                // Not a number: only "not equal" is true.
-                None => *op == Op::Ne,
-            },
+            Pattern::Same(negate, num, text) => {
+                let same = match (num, parse_num(bytes)) {
+                    (Some(v), Some(x)) if !is_code(bytes) => {
+                        order(x, bytes, *v, text.value().as_bytes()) == Ordering::Equal
+                    }
+                    _ => text.is_match(bytes),
+                };
+                same != *negate
+            }
+            // A cell that is not a number is neither more nor less.
+            Pattern::Num(op, v, s) => parse_num(bytes).is_some_and(|x| holds(*op, order(x, bytes, *v, s))),
             Pattern::Text(op, s) => {
                 let ord = if enc == UTF_8 {
                     bytes.cmp(s.as_bytes())
@@ -93,14 +112,35 @@ impl Pattern {
 
 fn holds(op: Op, ord: Ordering) -> bool {
     match op {
-        Op::Eq => ord == Ordering::Equal,
-        Op::Ne => ord != Ordering::Equal,
         Op::Gt => ord == Ordering::Greater,
         Op::Ge => ord != Ordering::Less,
         Op::Lt => ord == Ordering::Less,
         Op::Le => ord != Ordering::Greater,
-        Op::Contains | Op::Regex => false,
+        Op::Contains | Op::Regex | Op::Eq | Op::Ne => false,
     }
+}
+
+/// Whether a number has a leading zero, as in `007`: an identifier rather than
+/// an amount, so it only equals the same text.
+fn is_code(bytes: &[u8]) -> bool {
+    let b = bytes.trim_ascii();
+    b.len() > 1 && b[0] == b'0' && b[1].is_ascii_digit()
+}
+
+/// Orders two numbers given with their text. Beyond 2^53 neighbouring
+/// integers share one f64, so those are compared digit by digit.
+fn order(x: f64, x_text: &[u8], y: f64, y_text: &[u8]) -> Ordering {
+    // Finite numbers only, so this never fails; -0 equals 0.
+    let ord = x.partial_cmp(&y).unwrap_or(Ordering::Equal);
+    if ord != Ordering::Equal || x.abs() < (1u64 << 53) as f64 {
+        return ord;
+    }
+    // Every number gets an integer, so that this orders any mix of notations.
+    let exact = |v: f64, t: &[u8]| {
+        let t = std::str::from_utf8(t).unwrap_or("").trim().replace(',', "");
+        t.split('.').next().and_then(|t| t.parse().ok()).filter(|&i: &i128| i as f64 == v).unwrap_or(v as i128)
+    };
+    exact(x, x_text).cmp(&exact(y, y_text))
 }
 
 /// Parses a cell as a finite number. Accepts surrounding spaces and
@@ -153,8 +193,19 @@ pub fn filter(
         return Err("too many rows to filter".into());
     }
     let pattern = Pattern::new(doc.enc, f)?;
+    let rows = match &pattern {
+        Pattern::Literal(m) => Some(doc.row_test(m)),
+        _ => None,
+    };
     let test = |r: usize| match f.column {
-        None => pattern.matches(doc.enc, doc.record(r)),
+        // The whole row matches if any of its cells does.
+        None => match &rows {
+            Some(t) => t.matches(r),
+            None => {
+                let rec = doc.record(r);
+                doc.cell_spans(rec).any(|(s, e)| pattern.matches(doc.enc, &parse::cell_value(&rec[s..e], doc.quote_aware)))
+            }
+        },
         Some(c) => {
             let raw = doc.cell_raw(r, c).unwrap_or(b"");
             pattern.matches(doc.enc, &parse::cell_value(raw, doc.quote_aware))
@@ -256,7 +307,13 @@ pub fn sort(
         } else if rx != ry {
             rx.cmp(&ry)
         } else if rx == 0 {
-            f64::from_bits(x.a).partial_cmp(&f64::from_bits(y.a)).unwrap_or(Ordering::Equal)
+            let (a, b) = (f64::from_bits(x.a), f64::from_bits(y.a));
+            if a == b && a.abs() >= (1u64 << 53) as f64 {
+                let cell = |k: &Key| parse::cell_value(doc.cell_raw(k.row as usize, col).unwrap_or(b""), qa);
+                order(a, &cell(x), b, &cell(y))
+            } else {
+                a.partial_cmp(&b).unwrap_or(Ordering::Equal)
+            }
         } else {
             // An unquoted raw cell is its value, so one of at most 8 bytes sits
             // wholly in its prefix; length then settles trailing NUL bytes.
@@ -359,9 +416,45 @@ mod tests {
     }
 
     #[test]
-    fn regex_is_case_insensitive_on_request() {
+    fn case_choice_covers_regex_and_equality() {
         let d = open(PEOPLE);
-        assert_eq!(run(&d, Some(1), Op::Regex, "(?i)^seoul$").unwrap(), vec![1, 3, 4]);
+        let go = |op, value: &str, match_case| {
+            let f = Filter { column: Some(1), op, value: value.into(), match_case };
+            filter(&d.0, 1, &f, &AtomicU64::new(0), &|| false).unwrap()
+        };
+        assert_eq!(go(Op::Regex, "^seoul$", false), vec![1, 3, 4]);
+        assert_eq!(go(Op::Regex, "^seoul$", true), vec![3]);
+        assert_eq!(go(Op::Eq, "SEOUL", false), vec![1, 3, 4]);
+        assert_eq!(go(Op::Eq, "Seoul", true), vec![1, 4]);
+        assert_eq!(go(Op::Ne, "Seoul", true), vec![2, 3]);
+        assert_eq!(go(Op::Eq, "Seou", false), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn long_numbers_and_codes_are_not_mixed_up() {
+        let d = open(b"v\n12345678901234569\n12345678901234567\n12345678901234568\n001\n1\n1.0\n");
+        assert_eq!(run(&d, Some(0), Op::Eq, "12345678901234567").unwrap(), vec![2]);
+        assert_eq!(run(&d, Some(0), Op::Gt, "12345678901234567").unwrap(), vec![1, 3]);
+        assert_eq!(sorted(&d, 0, false), vec![4, 5, 6, 2, 3, 1]);
+        assert_eq!(run(&d, Some(0), Op::Eq, "001").unwrap(), vec![4]);
+        assert_eq!(run(&d, Some(0), Op::Eq, "1").unwrap(), vec![5, 6]);
+        assert_eq!(run(&d, Some(0), Op::Ne, "1").unwrap(), vec![1, 2, 3, 4]);
+        let d = open(b"v\n9007199254740993\n9007199254740992.0\n9007199254740992\n9.007199254740992e15\n");
+        assert_eq!(sorted(&d, 0, false), vec![2, 3, 4, 1]);
+        assert_eq!(run(&d, Some(0), Op::Eq, "9007199254740993").unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn whole_row_means_any_cell() {
+        let d = open(b"a,b\nx,user_1\n\"say \"\"hi\"\"\",z\n");
+        assert_eq!(run(&d, None, Op::Regex, "^user_1$").unwrap(), vec![1]);
+        assert_eq!(run(&d, None, Op::Contains, "x,user").unwrap(), Vec::<u32>::new());
+        assert_eq!(run(&d, None, Op::Contains, "say \"hi\"").unwrap(), vec![2]);
+    }
+
+    #[test]
+    fn bad_regex_is_reported() {
+        let d = open(PEOPLE);
         assert!(run(&d, Some(1), Op::Regex, "(").unwrap_err().contains("invalid regex"));
     }
 
@@ -378,7 +471,7 @@ mod tests {
     #[test]
     fn text_comparison_when_value_is_not_a_number() {
         let d = open(PEOPLE);
-        assert_eq!(run(&d, Some(1), Op::Eq, "Seoul").unwrap(), vec![1, 4]);
+        assert_eq!(run(&d, Some(1), Op::Eq, "Seoul").unwrap(), vec![1, 3, 4]);
         assert_eq!(run(&d, Some(0), Op::Lt, "l").unwrap(), vec![1, 4]);
     }
 

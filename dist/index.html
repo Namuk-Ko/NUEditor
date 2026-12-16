@@ -8,19 +8,13 @@
 </head>
 <body>
   <header class="toolbar">
-    <button id="btn-open" title="Ctrl+O">열기</button>
+    <button id="btn-open" title="파일 열기 (Ctrl+O)">열기</button>
     <button id="btn-save" title="구분자나 인코딩을 바꿔 새 파일로 저장 (Ctrl+S)">다른 이름으로 저장</button>
     <label class="check"><input type="checkbox" id="opt-header" checked /> 첫 행 헤더</label>
     <label class="check"><input type="checkbox" id="opt-quote" checked /> 따옴표 인식</label>
     <label class="check">구분자
       <select id="opt-delim" title="열을 나누는 문자">
         <option value="">자동</option>
-        <option value=",">쉼표 (,)</option>
-        <option value="&#9;">탭 (TSV)</option>
-        <option value="|">파이프 (|)</option>
-        <option value=";">세미콜론 (;)</option>
-        <option value="¶">필크로우 (¶)</option>
-        <option value="custom">직접 입력</option>
       </select>
     </label>
     <input id="delim-custom" type="text" maxlength="16" spellcheck="false" hidden
@@ -29,13 +23,13 @@
     <input id="goto" type="number" min="1" placeholder="행 이동 (Ctrl+G)" />
     <input id="search" type="search" placeholder="검색 (Ctrl+F, Enter 다음, Shift+Enter 이전)" />
     <label class="check"><input type="checkbox" id="search-case" /> 대소문자 구분</label>
-    <button id="btn-prev" title="이전 찾기 (Shift+F3)">이전</button>
-    <button id="btn-find" title="다음 찾기 (F3)">다음</button>
+    <button id="btn-prev" title="이전 검색 결과 (Shift+F3)">이전</button>
+    <button id="btn-find" title="다음 검색 결과 (F3)">다음</button>
   </header>
   <nav id="tabs" class="tabs" aria-label="열린 파일"></nav>
   <div class="filter-bar" id="filter-bar">
     <label for="f-col">필터</label>
-    <select id="f-col" title="대상 컬럼"></select>
+    <select id="f-col" title="필터할 열"></select>
     <select id="f-op" title="조건">
       <option value="contains">포함</option>
       <option value="regex">정규식</option>
@@ -47,9 +41,9 @@
       <option value="le">&lt;=</option>
     </select>
     <input id="filter" type="text" spellcheck="false" placeholder="값 (Ctrl+L)  예: 서울, ^user_1, 1000" />
-    <label class="check"><input type="checkbox" id="f-case" /> 대소문자 구분</label>
-    <button id="btn-apply">적용</button>
-    <button id="btn-clear">해제</button>
+    <label class="check" id="f-case-label"><input type="checkbox" id="f-case" /> 대소문자 구분</label>
+    <button id="btn-apply" title="필터 적용 (Enter)">적용</button>
+    <button id="btn-clear" title="필터와 정렬 해제">해제</button>
     <span class="hint">헤더 클릭: 열 선택, 우클릭: 메뉴 (정렬, 고정, 숨기기, 복사)</span>
   </div>
   <div id="notice" class="notice" role="alert" hidden>
@@ -64,7 +58,7 @@
       <div id="head" class="head"></div>
       <div id="rows" class="rows"></div>
     </div>
-    <div id="empty" class="empty">파일을 열거나 창에 끌어다 놓으세요.</div>
+    <div id="empty" class="empty">파일을 열거나 창에 끌어다 놓아 주세요</div>
   </main>
 
   <section id="inspector" class="inspector" aria-label="선택한 셀"></section>
@@ -77,17 +71,10 @@
   <dialog id="save-dialog" class="save-dialog" aria-labelledby="save-title">
     <h2 id="save-title">다른 이름으로 저장</h2>
     <label>구분자
-      <select id="save-delim">
-        <option value=",">쉼표 (,)</option>
-        <option value="&#9;">탭 (TSV)</option>
-        <option value="|">파이프 (|)</option>
-        <option value=";">세미콜론 (;)</option>
-        <option value="¶">필크로우 (¶)</option>
-        <option value="custom">직접 입력</option>
-      </select>
+      <select id="save-delim"></select>
     </label>
     <input id="save-custom" type="text" maxlength="16" spellcheck="false" hidden
-      placeholder="예: ^, ||, \x01" aria-label="저장할 구분자 직접 입력" />
+      placeholder="예: ^, ||" title="안 보이는 문자는 \t, \x01처럼 입력" aria-label="저장할 구분자 직접 입력" />
     <label>인코딩
       <select id="save-enc">
         <option value="utf8">UTF-8</option>
@@ -98,6 +85,7 @@
     <label class="check" id="save-view-row">
       <input type="checkbox" id="save-view" /> 필터와 정렬 결과만 저장 (<span id="save-view-count"></span>)
     </label>
+    <p id="save-cols" class="save-hint">숨긴 열도 저장하고, 열 순서는 원본을 따릅니다</p>
     <p id="save-note" class="save-note" role="status"></p>
     <div class="save-buttons">
       <button id="save-cancel">취소</button>
