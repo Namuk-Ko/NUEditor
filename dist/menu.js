@@ -51,7 +51,7 @@ function setSort(c, desc) {
   if (state.totalRows === 0 || state.applying) return;
   const prev = state.sort;
   state.sort = c === null ? null : { col: c, desc };
-  applyView(prev);
+  applyView("sort", prev);
 }
 
 // Frozen columns must leave room to scroll the rest.
@@ -114,6 +114,7 @@ function hideColumn(c) {
   state.hidden.add(c);
   if (state.selCol === c) state.selCol = -1;
   if (state.activeCol === c) state.activeCol = -1;
+  paintInspector();
   layout();
   render();
 }
@@ -158,8 +159,8 @@ function headerMenu(c, x, y) {
     { label: "내림차순 정렬", action: () => setSort(c, true), disabled: busy },
     { label: "정렬 해제", action: () => setSort(null), disabled: busy || !sorted },
     "-",
-    { label: "이 열로 필터", hint: "Ctrl+L", action: () => filterByColumn(c) },
-    { label: "열 이름 복사", action: () => copyText(columnLabel(c)) },
+    { label: "이 열로 필터", action: () => filterByColumn(c) },
+    { label: "열 이름 복사", action: () => copyColumnName(c) },
     "-",
     { label: "여기까지 열 고정", action: () => freezeColumnsThrough(c) },
     { label: "열 고정 해제", action: () => freezeColumnsThrough(null), disabled: state.lay.frozen.length === 0 },
@@ -210,8 +211,9 @@ async function copyText(text) {
     ta.value = text;
     document.body.append(ta);
     ta.select();
-    document.execCommand("copy");
+    const done = document.execCommand("copy");
     ta.remove();
+    if (!done) throw "copy failed";
   }
 }
 
@@ -221,8 +223,17 @@ async function fullRow(d) {
   const t = state;
   if (t.id === null) return null;
   const { ids } = await invoke("get_rows", { tab: t.id, start: source(d), count: 1, view: t.view !== null });
-  if (ids.length === 0) throw "행을 읽지 못했습니다";
+  if (ids.length === 0) throw "row out of range";
   return invoke("get_row_text", { tab: t.id, row: ids[0] });
+}
+
+async function copyColumnName(c) {
+  try {
+    await copyText(columnLabel(c));
+    setMessage("열 이름을 복사했습니다");
+  } catch (e) {
+    setMessage(`복사 오류: ${errorText(e)}`, true);
+  }
 }
 
 async function copyCell(d, c) {
@@ -232,7 +243,7 @@ async function copyCell(d, c) {
     await copyText(cells[c] ?? "");
     setMessage("셀을 복사했습니다");
   } catch (e) {
-    setMessage(String(e), true);
+    setMessage(`복사 오류: ${errorText(e)}`, true);
   }
 }
 
@@ -245,6 +256,6 @@ async function copyRow(d) {
     await copyText(state.lay.shown.map((c) => quote(cells[c] ?? "")).join("\t"));
     setMessage("행을 복사했습니다 (탭 구분)");
   } catch (e) {
-    setMessage(String(e), true);
+    setMessage(`복사 오류: ${errorText(e)}`, true);
   }
 }

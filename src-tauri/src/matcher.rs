@@ -7,6 +7,7 @@ use encoding_rs::{Encoding, UTF_8};
 /// A literal text to look for, in the file's encoding.
 pub struct Matcher {
     enc: &'static Encoding,
+    value: String,
     /// Runs on raw bytes. Exact for UTF-8; for CP949 every true match passes
     /// but others can too, so a hit is confirmed on decoded text. None if no
     /// such test exists for the value.
@@ -15,15 +16,26 @@ pub struct Matcher {
 }
 
 impl Matcher {
+    /// Matches bytes that contain `value`.
     pub fn new(enc: &'static Encoding, value: &str, match_case: bool) -> Result<Self, String> {
+        Self::build(enc, value, match_case, "", "")
+    }
+
+    /// Matches bytes that are `value` and nothing else.
+    pub fn whole(enc: &'static Encoding, value: &str, match_case: bool) -> Result<Self, String> {
+        Self::build(enc, value, match_case, r"\A", r"\z")
+    }
+
+    fn build(enc: &'static Encoding, value: &str, match_case: bool, start: &str, end: &str) -> Result<Self, String> {
         let flags = if match_case { "" } else { "(?i)" };
-        let literal = format!("{flags}{}", regex::escape(value));
+        let literal = format!("{flags}{start}{}{end}", regex::escape(value));
+        let value = value.to_string();
         Ok(if enc == UTF_8 {
             let re = regex::bytes::Regex::new(&literal).map_err(|_| "text is too long")?;
-            Matcher { enc, quick: Some(re), exact: None }
+            Matcher { enc, value, quick: Some(re), exact: None }
         } else {
             let re = regex::Regex::new(&literal).map_err(|_| "text is too long")?;
-            Matcher { enc, quick: byte_test(enc, value, match_case), exact: Some(re) }
+            Matcher { enc, quick: byte_test(enc, &value, match_case), value, exact: Some(re) }
         })
     }
 
@@ -31,7 +43,11 @@ impl Matcher {
         self.quick.as_ref().is_none_or(|q| q.is_match(bytes)) && self.confirm(bytes)
     }
 
-    /// Start of the first possible match in `bytes`; `confirm` settles it.
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Start of the first possible match in `bytes`.
     pub fn candidate(&self, bytes: &[u8]) -> Option<usize> {
         match &self.quick {
             Some(q) => q.find(bytes).map(|m| m.start()),
@@ -40,7 +56,7 @@ impl Matcher {
     }
 
     /// Whether `bytes`, which hold a candidate, really match.
-    pub fn confirm(&self, bytes: &[u8]) -> bool {
+    fn confirm(&self, bytes: &[u8]) -> bool {
         self.exact.as_ref().is_none_or(|re| re.is_match(&text::decode(self.enc, bytes)))
     }
 }

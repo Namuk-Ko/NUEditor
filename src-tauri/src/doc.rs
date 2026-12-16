@@ -13,7 +13,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 /// Records longer than this are cut before parsing, so a broken quote that
 /// swallows the rest of the file cannot stall the UI.
 const MAX_RECORD_BYTES: usize = 1 << 20;
+/// Longest row that can be copied.
+const MAX_COPY_BYTES: usize = 64 << 20;
 const SEARCH_WINDOW: usize = 16 * 1024 * 1024;
+/// Smaller backwards, as a window is always read to its end for its last match.
+const BACK_WINDOW: usize = 1024 * 1024;
 
 /// Total decoded characters returned per row, so a very wide row cannot
 /// produce a multi-megabyte response.
@@ -181,9 +185,15 @@ impl Document {
         cells
     }
 
-    /// Every cell of row `i`, fully decoded with no display cut, for copying.
+    /// Whether row `i` is short enough to copy. A stray quote can make the rest
+    /// of a huge file one row.
+    pub fn can_copy(&self, i: usize) -> bool {
+        self.record_len(i) <= MAX_COPY_BYTES
+    }
+
+    /// Every cell of row `i` in full, for copying.
     pub fn full_cells(&self, i: usize) -> Vec<String> {
-        parse::split_record(self.record(i), &self.delim, self.quote_aware)
+        parse::split_record(self.full_record(i), &self.delim, self.quote_aware)
             .iter()
             .map(|c| text::decode(self.enc, c))
             .collect()
@@ -195,10 +205,21 @@ impl Document {
         parse::nth_cell(self.record(i), &self.delim, self.quote_aware, col)
     }
 
+    /// Tests whole rows with `m`: a row matches if the value of a cell does.
+    pub(crate) fn row_test<'a>(&'a self, m: &'a Matcher) -> RowTest<'a> {
+        // Ignoring case, the long s matches an s as well.
+        let fold = |s: &str| s.to_lowercase().replace('\u{17f}', "s");
+        let value = fold(m.value());
+        let quotes = self.quote_aware && value.contains('"');
+        let delimiter = fold(&self.delimiter());
+        RowTest { doc: self, m, by_cell: quotes || delimiter.chars().any(|c| value.contains(c)), scan: !quotes }
+    }
+
     /// Finds the first position at or after `from` in `view` (a list of file
     /// rows, e.g. a filter result) whose row matches, wrapping.
     pub fn find_in_view(&self, m: &Matcher, view: &[u32], from: usize) -> Option<usize> {
-        let matches = |r: &u32| m.is_match(self.record(*r as usize));
+        let test = self.row_test(m);
+        let matches = |r: &u32| test.matches(*r as usize);
         let from = from.min(view.len());
         view[from..]
             .par_iter()
@@ -209,7 +230,8 @@ impl Document {
 
     /// Like `find_in_view` but searching backwards from just before `from`.
     pub fn find_in_view_back(&self, m: &Matcher, view: &[u32], from: usize) -> Option<usize> {
-        let matches = |r: &u32| m.is_match(self.record(*r as usize));
+        let test = self.row_test(m);
+        let matches = |r: &u32| test.matches(*r as usize);
         let from = from.min(view.len());
         view[..from]
             .par_iter()
@@ -222,7 +244,10 @@ impl Document {
     pub fn find(&self, m: &Matcher, from_row: usize) -> Option<usize> {
         let n = self.row_count();
         let from = from_row.min(n);
-        let first = |lo, hi| self.windows(lo, hi).into_par_iter().find_map_first(|(a, b)| self.first_in(m, a, b));
+        let test = self.row_test(m);
+        let first = |lo, hi| {
+            self.windows(lo, hi, SEARCH_WINDOW).into_par_iter().find_map_first(|(a, b)| test.first_in(a, b))
+        };
         first(from, n).or_else(|| first(0, from))
     }
 
@@ -231,11 +256,12 @@ impl Document {
     pub fn find_back(&self, m: &Matcher, before_row: usize) -> Option<usize> {
         let n = self.row_count();
         let end = before_row.min(n);
+        let test = self.row_test(m);
         let last = |lo, hi| {
-            self.windows(lo, hi).into_par_iter().find_map_last(|(a, b)| {
+            self.windows(lo, hi, BACK_WINDOW).into_par_iter().find_map_last(|(a, b)| {
                 let mut hit = None;
                 let mut row = a;
-                while let Some(r) = self.first_in(m, row, b) {
+                while let Some(r) = test.first_in(row, b) {
                     hit = Some(r);
                     row = r + 1;
                 }
@@ -245,13 +271,13 @@ impl Document {
         last(0, end).or_else(|| last(end, n))
     }
 
-    /// Splits rows `[lo, hi)` into row ranges of about `SEARCH_WINDOW` bytes.
+    /// Splits rows `[lo, hi)` into row ranges of about `size` bytes.
     /// They end between rows, so no match is cut by a window edge.
-    fn windows(&self, lo: usize, hi: usize) -> Vec<(usize, usize)> {
+    fn windows(&self, lo: usize, hi: usize, size: usize) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let mut a = lo;
         while a < hi {
-            let stop = self.starts[a] + SEARCH_WINDOW as u64;
+            let stop = self.starts[a] + size as u64;
             let b = (a + self.starts[a..hi].partition_point(|&s| s < stop)).max(a + 1);
             out.push((a, b));
             a = b;
@@ -259,15 +285,39 @@ impl Document {
         out
     }
 
+}
+
+/// A `Matcher` applied to rows. Most values are found by scanning raw bytes;
+/// that is only exact when the value cannot span cells or meet a quote.
+pub(crate) struct RowTest<'a> {
+    doc: &'a Document,
+    m: &'a Matcher,
+    /// The value has a quote or a part of the delimiter: look at each cell.
+    by_cell: bool,
+    /// Every match shows up in the raw bytes. Not so for a value with a quote,
+    /// which is doubled in the file.
+    scan: bool,
+}
+
+impl RowTest<'_> {
+    pub fn matches(&self, row: usize) -> bool {
+        let rec = self.doc.record(row);
+        if !self.by_cell {
+            return self.m.is_match(rec);
+        }
+        (!self.scan || self.m.candidate(rec).is_some())
+            && self.doc.cell_spans(rec).any(|(s, e)| self.m.is_match(&parse::cell_value(&rec[s..e], self.doc.quote_aware)))
+    }
+
     /// First matching row in `[a, b)`, scanning their bytes in one go.
-    fn first_in(&self, m: &Matcher, mut a: usize, b: usize) -> Option<usize> {
-        let data = self.data();
-        let end = self.starts.get(b).map_or(data.len(), |&s| s as usize);
+    fn first_in(&self, mut a: usize, b: usize) -> Option<usize> {
+        let (data, starts) = (self.doc.data(), &self.doc.starts);
+        let end = starts.get(b).map_or(data.len(), |&s| s as usize);
         while a < b {
-            let lo = self.starts[a] as usize;
-            let pos = (lo + m.candidate(&data[lo..end])?) as u64;
-            let row = a + self.starts[a..b].partition_point(|&s| s <= pos) - 1;
-            if m.confirm(self.record(row)) {
+            let lo = starts[a] as usize;
+            let pos = if self.scan { self.m.candidate(&data[lo..end])? } else { 0 };
+            let row = a + starts[a..b].partition_point(|&s| s <= (lo + pos) as u64) - 1;
+            if self.matches(row) {
                 return Some(row);
             }
             a = row + 1;
@@ -487,6 +537,30 @@ mod tests {
         assert_eq!(doc.find_back(&m, 44_999), Some(edge + 1));
         assert_eq!(doc.find_back(&m, edge), Some(edge - 1));
         assert_eq!(doc.find_back(&m, 0), Some(44_999));
+        drop(doc);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn search_sees_cell_values_not_raw_bytes() {
+        let (doc, path) = doc_from("h,v\n1,\"say \"\"hi\"\" now\"\nkim,서울\n\"a,b\",c\n".as_bytes());
+        let find = |v: &str| doc.find(&exact(&doc, v), 0);
+        assert_eq!(find("say \"hi\""), Some(1));
+        assert_eq!(find("\"\"hi"), None);
+        // A match never runs from one cell into the next.
+        assert_eq!(find("kim,서울"), None);
+        assert_eq!(find("a,b"), Some(3));
+        assert_eq!(doc.find_in_view(&exact(&doc, "a,b"), &[2, 3], 0), Some(1));
+        drop(doc);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn very_long_rows_are_searched_alike_and_copied_whole() {
+        let (doc, path) = doc_from(format!("a,{}NEEDLE\n", "x".repeat(MAX_RECORD_BYTES)).as_bytes());
+        let m = exact(&doc, "NEEDLE");
+        assert_eq!((doc.find(&m, 0), doc.find_back(&m, 0), doc.find_in_view(&m, &[0], 0)), (None, None, None));
+        assert!(doc.full_cells(0)[1].ends_with("NEEDLE"));
         drop(doc);
         std::fs::remove_file(path).unwrap();
     }

@@ -1962,6 +1962,7 @@ dependencies = [
  "memmap2",
  "rayon",
  "regex",
+ "same-file",
  "serde",
  "tauri",
  "tauri-build",

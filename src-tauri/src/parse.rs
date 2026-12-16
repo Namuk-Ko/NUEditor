@@ -23,9 +23,12 @@ impl Delim {
     }
 
     /// Whether an unquoted cell with this value would be split or read back
-    /// shifted: it contains the delimiter, or ends with the start of one.
+    /// shifted: it contains the delimiter, or ends with the start of one or
+    /// with half a character that would pair up with it.
     pub fn clashes(&self, value: &[u8]) -> bool {
-        self.find(value).is_some() || (1..self.bytes.len()).any(|k| value.ends_with(&self.bytes[..k]))
+        self.find(value).is_some()
+            || self.by_char && cut_char(value)
+            || (1..self.bytes.len()).any(|k| value.ends_with(&self.bytes[..k]))
     }
 
     /// First delimiter in `hay`, which must start on a character.
@@ -46,6 +49,15 @@ impl Delim {
         }
         memchr::memchr_iter(first, hay).find(|&p| hay[p..].starts_with(&self.bytes))
     }
+}
+
+/// Whether CP949 bytes end in the middle of a character.
+fn cut_char(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i < bytes.len() {
+        i += if bytes[i] > 0x80 { 2 } else { 1 };
+    }
+    i > bytes.len()
 }
 
 /// Strips one trailing `\n` and an optional `\r` before it.

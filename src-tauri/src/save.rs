@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 /// Bounds memory use, except that a single longer record is never split.
 const BATCH_BYTES: usize = 64 << 20;
 const PART_BYTES: usize = 1 << 20;
+/// A longer record needs several times its size in memory. In practice it is
+/// the rest of a file after a stray quote.
+const MAX_RECORD: usize = 256 << 20;
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -61,21 +64,21 @@ struct Converter<'a> {
     /// The delimiter stays, so records can be copied as they are.
     copy: bool,
     to: &'static Encoding,
-    /// Check UTF-8 that would otherwise be copied: a BOM promises it is valid.
-    verify: bool,
     substitute: u8,
     eol: &'static [u8],
 }
 
 impl Converter<'_> {
     /// Appends row `i`; returns false if a character had to be substituted.
-    fn write_row(&self, i: usize, out: &mut Vec<u8>) -> bool {
+    /// `last` is true for the row that ends the new file.
+    fn write_row(&self, i: usize, last: bool, out: &mut Vec<u8>) -> bool {
         let rec = self.doc.full_record(i);
         let mut joined = Vec::new();
         // A record with an unclosed quote is last in the file, but sorting can
         // move it up, where a plain copy would swallow the rows after it.
         let unclosed = || self.doc.quote_aware && memchr::memchr_iter(b'"', rec).count() % 2 == 1;
-        let row = if self.copy && !unclosed() {
+        // A CR at the end of the last cell would become part of the line end.
+        let row = if self.copy && !rec.ends_with(b"\r") && (last || !unclosed()) {
             rec
         } else {
             for (k, (s, e)) in self.doc.cell_spans(rec).enumerate() {
@@ -92,8 +95,9 @@ impl Converter<'_> {
     }
 
     fn transcode(&self, bytes: &[u8], out: &mut Vec<u8>) -> bool {
-        // Same encoding: bytes go through untouched, invalid ones included.
-        let same = self.to == self.doc.enc && !(self.verify && std::str::from_utf8(bytes).is_err());
+        // Same encoding: bytes go through untouched. Invalid UTF-8 does not, as
+        // it would make the new file look like CP949 when opened.
+        let same = self.to == self.doc.enc && (self.to != UTF_8 || std::str::from_utf8(bytes).is_ok());
         if same || bytes.is_ascii() {
             out.extend_from_slice(bytes);
             return true;
@@ -191,14 +195,14 @@ where
         delim: Delim::new(&bytes, doc.enc == EUC_KR),
         copy: options.delimiter == doc.delimiter(),
         to,
-        verify: options.target == Target::Utf8Bom,
-        substitute: if options.delimiter.contains('?') { b'_' } else { b'?' },
+        substitute: *b"?_#*-.".iter().find(|&&b| !options.delimiter.contains(b as char)).unwrap_or(&b'?'),
         eol: if doc.uses_crlf() { b"\r\n" } else { b"\n" },
     };
 
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(name);
+    // A short name of its own, since `path` may already be as long as allowed.
+    static SAVES: AtomicU64 = AtomicU64::new(0);
+    let id = SAVES.fetch_add(1, Relaxed);
+    let tmp = path.with_file_name(format!("nueditor-{}-{id}.tmp", std::process::id()));
     let file = File::create(&tmp).map_err(|e| format!("cannot create file: {e}"))?;
     let mut guard = TempFile(Some(tmp.clone()));
     let mut w = BufWriter::with_capacity(1 << 20, file);
@@ -212,6 +216,9 @@ where
     while next < rows {
         let ranges = batch(next, rows, |i| doc.record_len(row_at(i)));
         next = ranges.last().map_or(rows, |r| r.end);
+        if ranges.iter().any(|r| doc.record_len(row_at(r.start)) > MAX_RECORD) {
+            return Err("a row is too long".into());
+        }
         let parts: Vec<(Vec<u8>, u64, Option<u64>)> = ranges
             .into_par_iter()
             .map(|range| {
@@ -221,7 +228,7 @@ where
                         break;
                     }
                     let row = row_at(i);
-                    if !converter.write_row(row, &mut out) {
+                    if !converter.write_row(row, i + 1 == rows, &mut out) {
                         lossy += 1;
                         first.get_or_insert(row as u64);
                     }
@@ -380,12 +387,43 @@ mod tests {
     }
 
     #[test]
-    fn invalid_utf8_is_reported_when_a_bom_is_added() {
+    fn invalid_utf8_is_reported_as_the_file_would_open_as_cp949() {
         let d = Dir::new();
         let doc = d.source(b"\xEF\xBB\xBFa\n\xb0\xa1\n", true);
         assert_eq!(d.save(&doc, ",", Target::Utf8Bom, false).unwrap().first_lossy, Some(1));
-        assert!(d.save(&doc, ",", Target::Utf8, false).unwrap().saved);
-        assert_eq!(d.read(), b"a\n\xb0\xa1\n");
+        assert_eq!(d.save(&doc, ",", Target::Utf8, false).unwrap().first_lossy, Some(1));
+        assert!(d.save(&doc, ",", Target::Utf8, true).unwrap().saved);
+        assert!(d.open("out", true).enc == UTF_8);
+    }
+
+    #[test]
+    fn half_characters_and_stray_marks_keep_their_cells() {
+        let d = Dir::new();
+        // Half a CP949 character would pair up with the first byte of the pilcrow.
+        let doc = d.source(b"\xb0,\xb0\xa1\n", true);
+        assert!(doc.enc == EUC_KR);
+        d.save(&doc, "\u{b6}", Target::Cp949, true).unwrap();
+        let mut back = d.open("out", true);
+        back.set_delimiter("\u{b6}").unwrap();
+        assert_eq!(back.full_cells(0), doc.full_cells(0));
+        let d = Dir::new();
+        // An unclosed quote at the very end stays as it is.
+        let doc = d.source(b"a,b\n3,\"abc\n", true);
+        d.save(&doc, ",", Target::Utf8, false).unwrap();
+        assert_eq!(d.read(), b"a,b\n3,\"abc\n");
+        let d = Dir::new();
+        // A CR that belongs to the value is not taken for a line end.
+        let doc = d.source(b"a\nb\r\r\n", true);
+        d.save(&doc, ",", Target::Utf8, false).unwrap();
+        assert_eq!(d.open("out", true).full_cells(1), doc.full_cells(1));
+    }
+
+    #[test]
+    fn the_substitute_is_never_part_of_the_delimiter() {
+        let d = Dir::new();
+        let doc = d.source("a,\u{1F600}\n".as_bytes(), true);
+        d.save(&doc, "?_", Target::Cp949, true).unwrap();
+        assert_eq!(d.read(), b"a?_#\n");
     }
 
     #[test]
