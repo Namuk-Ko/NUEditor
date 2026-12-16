@@ -2,7 +2,7 @@
 
 [English](README.md) | 한국어
 
-엑셀로 열 수 없는 큰 CSV 파일을 열어 검색하고, 필터를 걸고, 정렬하는 데스크톱 뷰어입니다. Windows와 macOS를 지원합니다.
+대용량(GB 단위) CSV 데이터를 빠르게 읽기 위한 에디터입니다. 검색, 필터, 정렬을 지원하며 Windows와 macOS에서 쓸 수 있습니다. 지금 버전은 읽기 전용이고, 편집 기능은 아직 없습니다.
 
 > **테스트 버전(v0.1.0)입니다.** Windows 10 PC 한 대에서만 직접 써 봤고, macOS에서는 앱이 켜지는지만 확인했습니다. 문제를 발견하면 [Issues](https://github.com/Namuk-Ko/NuEditor/issues)에 알려 주세요.
 
