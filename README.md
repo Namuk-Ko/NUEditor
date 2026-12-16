@@ -1,0 +1,100 @@
+# NuEditor
+
+English | [한국어](README.ko.md)
+
+An editor built for reading large, gigabyte-scale CSV data fast. You can search, filter and sort, and save the result with another delimiter or encoding, on Windows and macOS. Editing cells is not available yet.
+
+I wanted something like a lightweight EmEditor for reading CSV files, so I built this as a personal project. It is not affiliated with EmEditor.
+
+> **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. The interface is in Korean for now. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NuEditor/issues).
+
+![US patent claims filtered by "battery", with "electrode" as the search text](docs/screenshot.png)
+
+The screenshot shows 119,384 US patents with 666 columns, from a [public patent claims test set](https://huggingface.co/datasets/AI-Growth-Lab/patents_claims_1.5m_traim_test).
+
+An Excel sheet holds at most 1,048,576 rows. NuEditor finds where each row starts, then loads only the part you are looking at. In our test, it opened a 2.7 GB file with 40 million rows in 0.29 seconds. Saving always creates a separate file, so the file you opened is never changed, and nothing leaves your computer.
+
+## Download
+
+Get the file for your system from [Releases](https://github.com/Namuk-Ko/NuEditor/releases). You don't need to install anything else first.
+
+| System | File | How to install |
+|---|---|---|
+| Windows 10, 11 (64-bit) | `NuEditor_x.y.z_x64-setup.exe` | Run it |
+| macOS (Intel, Apple Silicon) | `NuEditor_x.y.z_universal.dmg` | Open it and drag the app to Applications |
+
+The app is not code-signed, so you will see a security warning the first time you run it.
+
+- Windows: click "More info", then "Run anyway".
+- macOS: try to open the app once, then go to System Settings, "Privacy & Security", and click "Open Anyway".
+
+## Features
+
+- Open several files in tabs (you can drop files onto the window)
+- Search the whole file for text
+- Match or ignore case when you search and filter
+- Filter rows by text, regular expression or comparison
+- Sort numbers as numbers and text as text (values like `1,500` count as numbers)
+- Highlight search results and the text that matched the filter
+- Freeze rows and columns, and hide, reorder or resize columns
+- Copy a cell or a row
+- Detect UTF-8 or CP949 (EUC-KR) encoding and the delimiter automatically
+- Choose the delimiter (comma, tab, pipe, semicolon, pilcrow) or type your own
+- Warn you when the delimiter does not seem to fit, and suggest one that does
+- Save the whole file or only the filtered and sorted rows, with another delimiter or as UTF-8, UTF-8 with BOM or CP949
+- Read quoted cells that contain commas or line breaks
+
+Click a column name to select the column. Right-click it to sort, freeze or hide it.
+
+### Shortcuts
+
+On macOS, you can use Cmd instead of Ctrl.
+
+| Key | Action |
+|---|---|
+| Ctrl+O | Open a file |
+| Ctrl+S | Save as a new file |
+| Ctrl+F | Go to the search box |
+| F3, Shift+F3 | Find next, find previous |
+| Ctrl+L | Go to the filter box |
+| Ctrl+G | Go to a row number |
+| Ctrl+C | Copy the selected cell |
+| Ctrl+Shift+C | Copy the selected row |
+| Ctrl+Home, Ctrl+End | First row, last row |
+| Ctrl+Tab | Next tab |
+| Ctrl+W | Close the tab |
+| Esc | Cancel a running filter or sort |
+
+## Speed
+
+| Task | 40 million rows × 6 columns (2.7 GB) | 2 million rows × 40 columns (2.4 GB) |
+|---|---:|---:|
+| Open | 0.29 s | 0.17 s |
+| Search the whole file | 0.08 s | 0.07 s |
+| Filter | 0.12 to 0.60 s | 0.03 to 0.08 s |
+| Sort | 1.27 to 3.41 s | 0.09 to 0.79 s |
+
+Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files were already in the operating system's cache, so opening a file for the first time takes longer, depending on your disk.
+
+## Not available yet
+
+- Editing cells, replacing text and saving over the open file
+- Combining several filter conditions
+- Opening UTF-16 files
+- An English interface
+
+## Build from source
+
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) 22 or later. See the [Tauri docs](https://v2.tauri.app/start/prerequisites/) for what else each system needs.
+
+```sh
+npm ci
+npx tauri dev      # run for development
+npx tauri build    # build the installer
+```
+
+To test the engine, run `cargo test` in the `src-tauri` folder.
+
+## License
+
+[MIT](LICENSE)
