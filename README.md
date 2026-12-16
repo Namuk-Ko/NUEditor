@@ -12,7 +12,7 @@ I wanted something like a lightweight [EmEditor](https://www.emeditor.com/) for 
 
 The screenshot shows 119,384 US patents with 666 columns, from a [public patent claims test set](https://huggingface.co/datasets/AI-Growth-Lab/patents_claims_1.5m_traim_test).
 
-An Excel sheet holds at most 1,048,576 rows. NUEditor finds where each row starts, then loads only the part you are looking at. In our test, it opened a 2.7 GB file with 40 million rows in 0.29 seconds. Saving always creates a separate file, so the file you opened is never changed, and nothing leaves your computer.
+NUEditor finds where each row starts, then loads only the part you are looking at. In our test, it opened a 2.7 GB file with 40 million rows in 0.29 seconds. Saving always creates a separate file, so the file you opened is never changed, and nothing leaves your computer.
 
 ## Download
 
