@@ -41,7 +41,7 @@ body {
 
 .toolbar .spacer { flex: 1; }
 
-button, select, input[type="search"], input[type="number"], #delim-custom {
+button, select, input[type="search"], input[type="number"], #delim-custom, #save-custom {
   font: inherit;
   color: var(--text);
   background: var(--surface-2);
@@ -342,3 +342,22 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 }
 .notice[hidden] { display: none; }
 #notice-ok { border-color: #d9ad3c; }
+
+.save-dialog {
+  width: 360px;
+  padding: 20px 24px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.save-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.save-dialog h2 { margin: 0 0 16px; font-size: 16px; }
+.save-dialog label:not(.check) { display: block; margin-top: 12px; color: var(--text-muted); }
+.save-dialog select, #save-custom { display: block; width: 100%; margin-top: 4px; }
+#save-custom[hidden], #save-view-row[hidden] { display: none; }
+#save-view-row { margin-top: 16px; }
+.save-note { min-height: 20px; margin: 14px 0; color: var(--text-muted); }
+.save-note.error { color: var(--danger); }
+.save-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+#save-ok { border-color: var(--accent); }
