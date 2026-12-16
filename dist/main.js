@@ -47,7 +47,7 @@ function blankTab() {
     enc: "UTF-8",
     bom: false,
     delimText: null,  // what was typed for a custom delimiter, null for a preset
-    filter: { col: "", op: "contains", value: "" },
+    filter: { col: "", op: "contains", value: "", matchCase: false },
     scrollTop: 0,
     scrollLeft: 0,
     msg: "",
@@ -99,6 +99,8 @@ function paintChrome() {
   $("f-op").value = state.filter.op;
   $("filter").value = state.filter.value;
   paintNotice();
+  $("f-case").checked = state.filter.matchCase;
+  paintCase();
   refreshColumnSelect();
   $("inspector").textContent = "";
   renderTabs();
@@ -419,8 +421,16 @@ function gotoRow() {
 const TEXT_OPS = ["contains", "regex"];
 
 function readFilter() {
-  state.filter = { col: $("f-col").value, op: $("f-op").value, value: $("filter").value };
+  state.filter = {
+    col: $("f-col").value, op: $("f-op").value, value: $("filter").value, matchCase: $("f-case").checked,
+  };
+  paintCase();
   return state.filter;
+}
+
+// Only "contains" has a choice about case.
+function paintCase() {
+  $("f-case").disabled = state.filter.op !== "contains";
 }
 
 const OP_LABELS = { contains: "포함", regex: "정규식", eq: "=", ne: "!=", gt: ">", ge: ">=", lt: "<", le: "<=" };
@@ -430,7 +440,12 @@ const OP_LABELS = { contains: "포함", regex: "정규식", eq: "=", ne: "!=", g
 function appliedFilter(f) {
   const col = f.col === "" ? null : Number(f.col);
   let re = null;
-  if (f.op === "regex") {
+  if (f.op === "contains") {
+    // The backend folds case the same way, so every match gets its mark.
+    // Cells are shown up to 2000 characters, so a longer value has nothing to
+    // mark, and a huge pattern would throw while drawing.
+    if (f.value.length <= 4000) re = new RegExp(f.value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"), f.matchCase ? "gu" : "giu");
+  } else if (f.op === "regex") {
     // The backend uses Rust regex; JS accepts nearly all of it. Without a
     // working translation the rows still show, just without marks.
     let src = f.value;
@@ -466,6 +481,8 @@ async function applyView(prevSort = state.sort) {
   // result that arrives after that is dropped.
   const viewGen = (t.viewGen = next());
   const stale = () => viewGen !== t.viewGen;
+  // Taken now: clicking a column while this runs changes the inputs.
+  const applied = hasFilter ? appliedFilter(f) : null;
   t.applying = true;
   if (t === state) { $("btn-apply").disabled = true; $("opt-header").disabled = true; }
   const timer = setInterval(async () => {
@@ -479,12 +496,12 @@ async function applyView(prevSort = state.sort) {
   try {
     const info = await invoke("apply_view", {
       tab: t.id,
-      filter: hasFilter ? { column: f.col === "" ? null : Number(f.col), op: f.op, value: f.value } : null,
+      filter: hasFilter ? { column: f.col === "" ? null : Number(f.col), op: f.op, value: f.value, match_case: f.matchCase } : null,
       sort: t.sort ? { column: t.sort.col, desc: t.sort.desc } : null,
       header: t.headerOn,
     });
     if (stale()) return;
-    t.view = { count: info.count, filter: hasFilter ? appliedFilter(f) : null };
+    t.view = { count: info.count, filter: applied };
     resetCache(t);
     t.selected = -1;
     if (t === state) viewport.scrollTop = 0;
@@ -563,6 +580,7 @@ $("filter").addEventListener("keydown", (e) => { if (e.key === "Enter") applyVie
 $("filter").addEventListener("input", readFilter);
 $("f-col").addEventListener("change", readFilter);
 $("f-op").addEventListener("change", readFilter);
+$("f-case").addEventListener("change", readFilter);
 $("search").addEventListener("keydown", (e) => { if (e.key === "Enter") findNext(e.shiftKey); });
 // Matches in visible cells are highlighted while typing.
 $("search").addEventListener("input", scheduleRender);

@@ -153,8 +153,7 @@ function occurrences(text, query, cls) {
 function filterRanges(text, c) {
   const f = state.view && state.view.filter;
   if (!f || (f.col !== null && f.col !== c) || text === "") return [];
-  if (f.op === "contains") return occurrences(text, f.value, "f");
-  if (f.op === "regex") {
+  if (TEXT_OPS.includes(f.op)) {
     if (!f.re) return [];
     const out = [];
     for (const m of text.matchAll(f.re)) {

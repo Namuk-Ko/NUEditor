@@ -36,10 +36,10 @@ fn main() {
     let done = AtomicU64::new(0);
     let never = || false;
     let filters = [
-        ("city contains 서울", Filter { column: Some(2), op: Op::Contains, value: "서울".into() }),
-        ("row contains 서울", Filter { column: None, op: Op::Contains, value: "서울".into() }),
-        ("name regex ^FINDME", Filter { column: Some(1), op: Op::Regex, value: "^FINDME".into() }),
-        ("amount > 99990", Filter { column: Some(3), op: Op::Gt, value: "99990".into() }),
+        ("city contains 서울", Filter { column: Some(2), op: Op::Contains, value: "서울".into(), match_case: true }),
+        ("row contains 서울", Filter { column: None, op: Op::Contains, value: "서울".into(), match_case: true }),
+        ("name regex ^FINDME", Filter { column: Some(1), op: Op::Regex, value: "^FINDME".into(), match_case: true }),
+        ("amount > 99990", Filter { column: Some(3), op: Op::Gt, value: "99990".into(), match_case: true }),
     ];
     let mut seoul = Vec::new();
     for (label, f) in &filters {
