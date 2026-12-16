@@ -6,7 +6,7 @@ use encoding_rs::{Encoding, EUC_KR};
 /// Delimiters worth recommending.
 const KNOWN: [&str; 7] = ["\t", ",", "|", ";", "\u{b6}", "^", "\u{1}"];
 /// Not common enough to recommend, but a sign that the file has columns.
-const UNUSUAL: &[u8] = b"~!#$&*=`\\\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x14\x1c\x1d\x1e\x1f";
+const UNUSUAL: &[u8] = b"~$*`\\\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x14\x1c\x1d\x1e\x1f";
 
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
@@ -40,8 +40,12 @@ pub fn check(rows: &[&[u8]], current: &Delim, quote_aware: bool, enc: &'static E
             if unmappable || bytes == current.bytes() {
                 return None;
             }
-            let (c, h) = shape(rows, &Delim::new(&bytes, enc == EUC_KR), quote_aware);
-            (c > 1 && even(h)).then_some((c, *d))
+            let delim = Delim::new(&bytes, enc == EUC_KR);
+            let (c, h) = shape(rows, &delim, quote_aware);
+            // Lists inside one column can split evenly too, but the header
+            // then does not. Only a file that reads badly may have a title.
+            let header = !good || spans(rows[0], &delim, quote_aware).count() == c;
+            (c > 1 && even(h) && header).then_some((c, *d))
         })
         .max_by_key(|&(c, _)| c);
     match best {
@@ -94,6 +98,13 @@ mod tests {
         assert_eq!(verdict("id,tags\n1,\"a|b|c|d\"\n2,\"a|b\"\n3,x\n", ","), Verdict::Fits);
         assert_eq!(verdict("a\tb\n1\t2\n3\t4\n", "\t"), Verdict::Fits);
         assert_eq!(verdict("only one row", ","), Verdict::Fits);
+    }
+
+    #[test]
+    fn lists_inside_a_column_are_not_the_delimiter() {
+        assert_eq!(verdict("id,tags\n1,\"a|b|c|d\"\n2,\"e|f|g|h\"\n3,\"i|j|k|l\"\n", ","), Verdict::Fits);
+        assert_eq!(verdict("id,tags\n1,a;b;c;d\n2,e;f;g;h\n3,i;j;k;l\n", ","), Verdict::Fits);
+        assert_eq!(verdict("https://y.example/watch?v=a\nhttps://y.example/watch?v=b\nhttps://y.example/watch?v=c\n", ","), Verdict::Fits);
     }
 
     #[test]

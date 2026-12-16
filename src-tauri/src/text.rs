@@ -3,6 +3,7 @@
 //! single bytes.
 
 use encoding_rs::{Encoding, EUC_KR, UTF_16BE, UTF_16LE, UTF_8};
+use rayon::prelude::*;
 
 const SAMPLE: usize = 1 << 20;
 
@@ -14,7 +15,10 @@ pub fn detect(data: &[u8]) -> Result<(&'static Encoding, usize), String> {
         }
         return Ok((enc, bom));
     }
-    let sample = &data[..data.len().min(SAMPLE)];
+    // Plain ASCII says nothing about the encoding, so sample from the first
+    // part that has other characters.
+    let start = data.par_chunks(SAMPLE).position_first(|c| !c.is_ascii()).unwrap_or(0) * SAMPLE;
+    let sample = &data[start..data.len().min(start + SAMPLE)];
     let enc = match std::str::from_utf8(sample) {
         Ok(_) => UTF_8,
         // error_len() == None means the sample just cut a valid char in half.
@@ -47,6 +51,17 @@ mod tests {
     fn utf8_bom_is_skipped() {
         let (enc, bom) = detect(b"\xEF\xBB\xBFa,b").unwrap();
         assert_eq!((enc, bom), (UTF_8, 3));
+    }
+
+    #[test]
+    fn encoding_is_judged_after_a_long_ascii_start() {
+        let mut bytes = vec![b'a'; SAMPLE + 10];
+        bytes.extend(encode(EUC_KR, "이름"));
+        assert_eq!(detect(&bytes).unwrap().0, EUC_KR);
+        bytes.truncate(SAMPLE + 10);
+        assert_eq!(detect(&bytes).unwrap().0, UTF_8);
+        bytes.extend("이름".as_bytes());
+        assert_eq!(detect(&bytes).unwrap().0, UTF_8);
     }
 
     #[test]
