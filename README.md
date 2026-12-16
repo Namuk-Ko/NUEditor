@@ -2,9 +2,9 @@
 
 English | [한국어](README.ko.md)
 
-An editor built for reading large, gigabyte-scale CSV data fast. You can search, filter and sort, and save the result with another delimiter or encoding, on Windows and macOS. Editing cells is not available yet.
+These days, AI agents do much of the file reading for us. Still, there are always times when a person has to open a large CSV file and check what is in it. NUEditor is a tool for those times. It opens CSV files of several gigabytes quickly, and lets you search, filter and sort them.
 
-I wanted something like a lightweight [EmEditor](https://www.emeditor.com/) for reading CSV files, so I built this as a personal project.
+I wanted something like a lightweight [EmEditor](https://www.emeditor.com/), so I built this as a personal project.
 
 > **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. The interface is in Korean for now. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NUEditor/issues).
 
@@ -12,7 +12,11 @@ I wanted something like a lightweight [EmEditor](https://www.emeditor.com/) for 
 
 The screenshot shows 119,384 US patents with 666 columns, from a [public patent claims test set](https://huggingface.co/datasets/AI-Growth-Lab/patents_claims_1.5m_traim_test).
 
-NUEditor finds where each row starts, then loads only the part you are looking at. In our test, it opened a 2.7 GB file with 40 million rows in 0.29 seconds. Saving always creates a separate file, so the file you opened is never changed, and nothing leaves your computer.
+## Why use it
+
+- **Large files open right away.** NUEditor finds where each row starts, then loads only the part you are looking at. It took 0.29 seconds to open a file with 40 million rows (2.7 GB) ([how we measured](#speed)).
+- **Your original file stays as it is.** Saving always creates a new file.
+- **Your files are never sent over the internet.** All the work happens on your computer.
 
 ## Download
 
@@ -30,19 +34,24 @@ The app is not code-signed, so you will see a security warning the first time yo
 
 ## Features
 
+**Opening files**
 - Open several files in tabs (you can drop files onto the window)
-- Search the whole file for text
-- Match or ignore case when you search and filter
-- Filter rows by text, regular expression or comparison
-- Sort numbers as numbers and text as text (values like `1,500` count as numbers)
-- Highlight search results and the text that matched the filter
-- Freeze rows and columns, and hide, reorder or resize columns
-- Copy a cell or a row
 - Detect UTF-8 or CP949 (EUC-KR) encoding and the delimiter automatically
 - Choose the delimiter (comma, tab, pipe, semicolon, pilcrow) or type your own
 - Warn you when the delimiter does not seem to fit, and suggest one that does
-- Save the whole file or only the filtered and sorted rows, with another delimiter or as UTF-8, UTF-8 with BOM or CP949
 - Read quoted cells that contain commas or line breaks
+
+**Finding data**
+- Search the whole file
+- Filter rows by text, regular expression or comparison
+- Match or ignore case when you search and filter
+- Highlight the text that matched
+- Sort numbers as numbers and text as text (values like `1,500` count as numbers)
+
+**Viewing and exporting**
+- Freeze rows and columns, and hide, reorder or resize columns
+- Copy a cell or a row
+- Save the whole file, or just the filtered and sorted rows, with another delimiter or encoding (UTF-8, UTF-8 with BOM, CP949)
 
 Click a column name to select the column. Right-click it to sort, freeze or hide it.
 
@@ -78,7 +87,7 @@ Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files we
 
 ## Not available yet
 
-- Editing cells, replacing text and saving over the open file
+- Editing cells and replacing text
 - Combining several filter conditions
 - Opening UTF-16 files
 - An English interface
