@@ -138,12 +138,22 @@ function makeCell(cls, left, width, text) {
   return el;
 }
 
-// [start, end, class] for every occurrence of `query` in `text`.
-function occurrences(text, query, cls) {
+// The pattern for typed text, as the backend matches it: literal, with case
+// ignored unless asked. Null if there is nothing to mark: no text, or more than
+// a cell shows (2000 characters), where a huge pattern would throw.
+function textPattern(value, matchCase) {
+  if (!value || value.length > 4000) return null;
+  return new RegExp(value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"), matchCase ? "gu" : "giu");
+}
+
+const searchPattern = () => textPattern($("search").value, $("search-case").checked);
+
+// [start, end, class] for every match of `re` in `text`.
+function occurrences(text, re, cls) {
   const out = [];
-  if (!query) return out;
-  for (let i = text.indexOf(query); i >= 0; i = text.indexOf(query, i + query.length)) {
-    out.push([i, i + query.length, cls]);
+  if (!re) return out;
+  for (const m of text.matchAll(re)) {
+    if (m[0]) out.push([m.index, m.index + m[0].length, cls]);
   }
   return out;
 }
@@ -153,15 +163,7 @@ function occurrences(text, query, cls) {
 function filterRanges(text, c) {
   const f = state.view && state.view.filter;
   if (!f || (f.col !== null && f.col !== c) || text === "") return [];
-  if (f.op === "contains") return occurrences(text, f.value, "f");
-  if (f.op === "regex") {
-    if (!f.re) return [];
-    const out = [];
-    for (const m of text.matchAll(f.re)) {
-      if (m[0]) out.push([m.index, m.index + m[0].length, "f"]);
-    }
-    return out;
-  }
+  if (TEXT_OPS.includes(f.op)) return occurrences(text, f.re, "f");
   return [[0, text.length, "f"]];
 }
 
@@ -258,7 +260,7 @@ function render() {
   const gw = state.gutterW;
   const totalW = gw + state.lay.total;
   const width = Math.max(totalW, viewport.clientWidth);
-  const query = $("search").value;
+  const query = searchPattern();
   $("empty").style.display = state.path ? "none" : "flex";
   canvas.style.height = `${g.spacerH}px`;
   canvas.style.width = `${width}px`;

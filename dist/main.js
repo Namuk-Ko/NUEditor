@@ -47,7 +47,7 @@ function blankTab() {
     enc: "UTF-8",
     bom: false,
     delimText: null,  // what was typed for a custom delimiter, null for a preset
-    filter: { col: "", op: "contains", value: "" },
+    filter: { col: "", op: "contains", value: "", matchCase: false },
     scrollTop: 0,
     scrollLeft: 0,
     msg: "",
@@ -99,6 +99,8 @@ function paintChrome() {
   $("f-op").value = state.filter.op;
   $("filter").value = state.filter.value;
   paintNotice();
+  $("f-case").checked = state.filter.matchCase;
+  paintCase();
   refreshColumnSelect();
   $("inspector").textContent = "";
   renderTabs();
@@ -362,6 +364,7 @@ const rowNumber = (id) => id - offset() + 1;
 async function findNext(backward = false) {
   const t = state;
   const query = $("search").value;
+  const matchCase = $("search-case").checked;
   if (!query || dataRows() === 0 || t.id === null) return;
   const cacheGen = t.cacheGen;
   const inView = t.view !== null;
@@ -373,10 +376,10 @@ async function findNext(backward = false) {
   $("btn-prev").disabled = true;
   setMessage("검색 중...", false, t);
   try {
-    let hit = await invoke("find", { tab: t.id, query, fromRow: from + off, view: inView, backward });
+    let hit = await invoke("find", { tab: t.id, query, fromRow: from + off, view: inView, backward, matchCase });
     // A match in the header row does not count; search on past it.
     if (hit !== null && hit < off) {
-      hit = await invoke("find", { tab: t.id, query, fromRow: backward ? 0 : off, view: false, backward });
+      hit = await invoke("find", { tab: t.id, query, fromRow: backward ? 0 : off, view: false, backward, matchCase });
     }
     if (cacheGen !== t.cacheGen) {
       if (t.msg === "검색 중...") setMessage("", false, t);
@@ -394,12 +397,13 @@ async function findNext(backward = false) {
     // Point at the matching cell too: in a wide file it is often off screen.
     const { ids, rows } = await invoke("get_rows", { tab: t.id, start: hit, count: 1, view: inView });
     if (t !== state || cacheGen !== t.cacheGen) return;
-    const col = t.lay.shown.find((c) => (rows[0]?.[c] ?? "").includes(query)) ?? -1;
+    const re = textPattern(query, matchCase);
+    const col = t.lay.shown.find((c) => occurrences(rows[0]?.[c] ?? "", re).length > 0) ?? -1;
     select(d, col, rows[0] ? { id: ids[0], cells: rows[0] } : null);
     scrollToRow(d);
     scrollToColumn(col);
   } catch (e) {
-    setMessage(String(e), true, t);
+    setMessage(`검색 오류: ${errorText(e)}`, true, t);
   } finally {
     $("btn-find").disabled = false;
     $("btn-prev").disabled = false;
@@ -419,8 +423,16 @@ function gotoRow() {
 const TEXT_OPS = ["contains", "regex"];
 
 function readFilter() {
-  state.filter = { col: $("f-col").value, op: $("f-op").value, value: $("filter").value };
+  state.filter = {
+    col: $("f-col").value, op: $("f-op").value, value: $("filter").value, matchCase: $("f-case").checked,
+  };
+  paintCase();
   return state.filter;
+}
+
+// Only "contains" has a choice about case.
+function paintCase() {
+  $("f-case").disabled = state.filter.op !== "contains";
 }
 
 const OP_LABELS = { contains: "포함", regex: "정규식", eq: "=", ne: "!=", gt: ">", ge: ">=", lt: "<", le: "<=" };
@@ -430,7 +442,9 @@ const OP_LABELS = { contains: "포함", regex: "정규식", eq: "=", ne: "!=", g
 function appliedFilter(f) {
   const col = f.col === "" ? null : Number(f.col);
   let re = null;
-  if (f.op === "regex") {
+  if (f.op === "contains") {
+    re = textPattern(f.value, f.matchCase);
+  } else if (f.op === "regex") {
     // The backend uses Rust regex; JS accepts nearly all of it. Without a
     // working translation the rows still show, just without marks.
     let src = f.value;
@@ -447,6 +461,7 @@ function errorText(e) {
   const s = String(e);
   if (s.startsWith("invalid regex: ")) return `정규식 오류: ${s.slice(15)}`;
   if (s === "choose a column to compare") return "비교 조건은 대상 컬럼을 골라야 합니다";
+  if (s === "text is too long") return "글자가 너무 깁니다";
   return s;
 }
 
@@ -466,6 +481,8 @@ async function applyView(prevSort = state.sort) {
   // result that arrives after that is dropped.
   const viewGen = (t.viewGen = next());
   const stale = () => viewGen !== t.viewGen;
+  // Taken now: clicking a column while this runs changes the inputs.
+  const applied = hasFilter ? appliedFilter(f) : null;
   t.applying = true;
   if (t === state) { $("btn-apply").disabled = true; $("opt-header").disabled = true; }
   const timer = setInterval(async () => {
@@ -479,12 +496,12 @@ async function applyView(prevSort = state.sort) {
   try {
     const info = await invoke("apply_view", {
       tab: t.id,
-      filter: hasFilter ? { column: f.col === "" ? null : Number(f.col), op: f.op, value: f.value } : null,
+      filter: hasFilter ? { column: f.col === "" ? null : Number(f.col), op: f.op, value: f.value, match_case: f.matchCase } : null,
       sort: t.sort ? { column: t.sort.col, desc: t.sort.desc } : null,
       header: t.headerOn,
     });
     if (stale()) return;
-    t.view = { count: info.count, filter: hasFilter ? appliedFilter(f) : null };
+    t.view = { count: info.count, filter: applied };
     resetCache(t);
     t.selected = -1;
     if (t === state) viewport.scrollTop = 0;
@@ -563,9 +580,11 @@ $("filter").addEventListener("keydown", (e) => { if (e.key === "Enter") applyVie
 $("filter").addEventListener("input", readFilter);
 $("f-col").addEventListener("change", readFilter);
 $("f-op").addEventListener("change", readFilter);
+$("f-case").addEventListener("change", readFilter);
 $("search").addEventListener("keydown", (e) => { if (e.key === "Enter") findNext(e.shiftKey); });
 // Matches in visible cells are highlighted while typing.
 $("search").addEventListener("input", scheduleRender);
+$("search-case").addEventListener("change", scheduleRender);
 $("goto").addEventListener("keydown", (e) => { if (e.key === "Enter") gotoRow(); });
 $("opt-header").addEventListener("change", () => {
   state.headerOn = $("opt-header").checked;

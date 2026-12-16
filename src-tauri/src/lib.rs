@@ -1,12 +1,14 @@
 mod delimiter;
 pub mod doc;
 mod index;
+pub mod matcher;
 mod parse;
 pub mod save;
 mod text;
 pub mod view;
 
 use doc::Document;
+use matcher::Matcher;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -294,20 +296,25 @@ async fn find(
     from_row: usize,
     view: bool,
     backward: bool,
+    match_case: bool,
     state: State<'_, AppState>,
 ) -> Result<Option<usize>, String> {
     let t = state.tab(tab)?;
     let doc = t.doc()?;
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let m = Matcher::new(doc.enc, &query, match_case)?;
     let rows = if view {
         Some(lock(&t.view).rows.clone().ok_or("no filter is active")?)
     } else {
         None
     };
     tauri::async_runtime::spawn_blocking(move || match (rows, backward) {
-        (Some(rows), false) => doc.find_in_view(&query, &rows, from_row),
-        (Some(rows), true) => doc.find_in_view_back(&query, &rows, from_row),
-        (None, false) => doc.find(&query, from_row),
-        (None, true) => doc.find_back(&query, from_row),
+        (Some(rows), false) => doc.find_in_view(&m, &rows, from_row),
+        (Some(rows), true) => doc.find_in_view_back(&m, &rows, from_row),
+        (None, false) => doc.find(&m, from_row),
+        (None, true) => doc.find_back(&m, from_row),
     })
     .await
     .map_err(|e| e.to_string())

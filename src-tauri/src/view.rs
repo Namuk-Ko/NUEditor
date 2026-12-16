@@ -2,9 +2,9 @@
 //! parallel and return file rows, so nothing is copied up front.
 
 use crate::doc::Document;
+use crate::matcher::Matcher;
 use crate::{parse, text};
 use encoding_rs::{Encoding, UTF_8};
-use memchr::memmem;
 use rayon::prelude::*;
 use serde::Deserialize;
 use std::cmp::Ordering;
@@ -33,10 +33,13 @@ pub struct Filter {
     pub column: Option<usize>,
     pub op: Op,
     pub value: String,
+    /// For `Contains` only; the other operators always match case.
+    #[serde(default)]
+    pub match_case: bool,
 }
 
 enum Pattern {
-    Bytes(Box<memmem::Finder<'static>>, String),
+    Literal(Box<Matcher>),
     RegexBytes(Box<regex::bytes::Regex>),
     RegexText(Box<regex::Regex>),
     Num(Op, f64),
@@ -46,10 +49,7 @@ enum Pattern {
 impl Pattern {
     fn new(enc: &'static Encoding, f: &Filter) -> Result<Self, String> {
         Ok(match f.op {
-            Op::Contains => {
-                let needle = text::encode(enc, &f.value);
-                Pattern::Bytes(Box::new(memmem::Finder::new(&needle).into_owned()), f.value.clone())
-            }
+            Op::Contains => Pattern::Literal(Box::new(Matcher::new(enc, &f.value, f.match_case)?)),
             Op::Regex if enc == UTF_8 => Pattern::RegexBytes(Box::new(
                 regex::bytes::Regex::new(&f.value).map_err(|e| format!("invalid regex: {e}"))?,
             )),
@@ -70,11 +70,7 @@ impl Pattern {
 
     fn matches(&self, enc: &'static Encoding, bytes: &[u8]) -> bool {
         match self {
-            // In CP949 a trail byte can equal an ASCII byte, so confirm on text.
-            Pattern::Bytes(finder, query) => {
-                finder.find(bytes).is_some()
-                    && (enc == UTF_8 || text::decode(enc, bytes).contains(query.as_str()))
-            }
+            Pattern::Literal(m) => m.is_match(bytes),
             Pattern::RegexBytes(re) => re.is_match(bytes),
             Pattern::RegexText(re) => re.is_match(&text::decode(enc, bytes)),
             Pattern::Num(op, v) => match parse_num(bytes) {
@@ -306,7 +302,7 @@ mod tests {
     }
 
     fn run(d: &TempDoc, column: Option<usize>, op: Op, value: &str) -> Result<Vec<u32>, String> {
-        let f = Filter { column, op, value: value.into() };
+        let f = Filter { column, op, value: value.into(), match_case: false };
         filter(&d.0, 1, &f, &AtomicU64::new(0), &|| false)
     }
 
@@ -320,10 +316,46 @@ mod tests {
     #[test]
     fn contains_whole_row_and_column() {
         let d = open(PEOPLE);
-        assert_eq!(run(&d, None, Op::Contains, "Seoul").unwrap(), vec![1, 4]);
+        assert_eq!(run(&d, None, Op::Contains, "Seoul").unwrap(), vec![1, 3, 4]);
         assert_eq!(run(&d, Some(0), Op::Contains, "e").unwrap(), vec![2]);
         // The header row is never part of the result.
         assert_eq!(run(&d, None, Op::Contains, "name").unwrap(), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn contains_ignores_case_and_takes_symbols_literally() {
+        let d = open("h\nBATTERY\nbattery\na.c (x)\nabc\nÉTÉ\n서울\n".as_bytes());
+        assert_eq!(run(&d, None, Op::Contains, "Battery").unwrap(), vec![1, 2]);
+        assert_eq!(run(&d, None, Op::Contains, "A.C (").unwrap(), vec![3]);
+        assert_eq!(run(&d, None, Op::Contains, "été").unwrap(), vec![5]);
+        assert_eq!(run(&d, None, Op::Contains, "서울").unwrap(), vec![6]);
+    }
+
+    #[test]
+    fn contains_ignores_case_in_cp949() {
+        // The trail byte of 갂 is an ASCII "A", which must not count as a match.
+        let d = open(&text::encode(encoding_rs::EUC_KR, "h\n갂\nA\n서울a\nБ\n"));
+        assert_eq!(run(&d, None, Op::Contains, "a").unwrap(), vec![2, 3]);
+        assert_eq!(run(&d, None, Op::Contains, "서울A").unwrap(), vec![3]);
+        assert_eq!(run(&d, None, Op::Contains, "б").unwrap(), vec![4]);
+        // An undecodable byte shows as U+FFFD and can be filtered by it.
+        let mut bytes = text::encode(encoding_rs::EUC_KR, "h\n서울\n").to_vec();
+        bytes.extend(b"\xFFa\n");
+        assert_eq!(run(&open(&bytes), None, Op::Contains, "\u{fffd}").unwrap(), vec![2]);
+    }
+
+    #[test]
+    fn contains_matches_case_on_request() {
+        let exact = |d: &TempDoc, value: &str| {
+            let f = Filter { column: None, op: Op::Contains, value: value.into(), match_case: true };
+            filter(&d.0, 1, &f, &AtomicU64::new(0), &|| false).unwrap()
+        };
+        let d = open("h\nBATTERY\nbattery\nÉTÉ\n".as_bytes());
+        assert_eq!(exact(&d, "battery"), vec![2]);
+        assert_eq!(exact(&d, "été"), Vec::<u32>::new());
+        let d = open(&text::encode(encoding_rs::EUC_KR, "h\n갂\nA\na\nБ\nб\n"));
+        assert_eq!(exact(&d, "A"), vec![2]);
+        assert_eq!(exact(&d, "б"), vec![5]);
     }
 
     #[test]
@@ -383,7 +415,7 @@ mod tests {
     #[test]
     fn cancelled_scan_stops() {
         let d = open(PEOPLE);
-        let f = Filter { column: None, op: Op::Contains, value: "x".into() };
+        let f = Filter { column: None, op: Op::Contains, value: "x".into(), match_case: false };
         assert!(filter(&d.0, 1, &f, &AtomicU64::new(0), &|| true).is_err());
     }
 
