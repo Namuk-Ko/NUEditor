@@ -6,7 +6,9 @@
 
 > **테스트 버전(v0.1.0)입니다.** Windows 10 환경에서 테스트했으며, macOS에서는 앱이 켜지는지만 확인했습니다. 문제를 발견하면 [Issues](https://github.com/Namuk-Ko/NuEditor/issues)에 알려 주세요.
 
-![리뷰 컬럼을 "환불"로 필터하고 "Battery"를 검색한 화면](docs/screenshot.png)
+![미국 특허 청구항을 "battery"로 필터하고 "electrode"를 검색한 화면](docs/screenshot.png)
+
+화면의 파일은 미국 특허 119,384건이 666개 열로 정리된 [공개 청구항 테스트셋](https://huggingface.co/datasets/AI-Growth-Lab/patents_claims_1.5m_traim_test)입니다.
 
 엑셀은 한 시트에 1,048,576행까지만 열 수 있습니다. NuEditor는 행 위치만 먼저 찾아 두고 화면에 보이는 부분만 불러옵니다. 테스트에서는 4천만 행(2.7GB) 파일을 0.29초 만에 열었습니다. 저장할 때는 항상 별도의 파일을 만들기 때문에 열어 둔 원본이 바뀌지 않고, 내용이 PC 밖으로 나가지도 않습니다.
 

@@ -6,7 +6,9 @@ An editor built for reading large, gigabyte-scale CSV data fast. You can search,
 
 > **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. The interface is in Korean for now. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NuEditor/issues).
 
-![The review column filtered by "환불" (refund), with "Battery" as the search text](docs/screenshot.png)
+![US patent claims filtered by "battery", with "electrode" as the search text](docs/screenshot.png)
+
+The screenshot shows 119,384 US patents with 666 columns, from a [public patent claims test set](https://huggingface.co/datasets/AI-Growth-Lab/patents_claims_1.5m_traim_test).
 
 An Excel sheet holds at most 1,048,576 rows. NuEditor finds where each row starts, then loads only the part you are looking at. In our test, it opened a 2.7 GB file with 40 million rows in 0.29 seconds. Saving always creates a separate file, so the file you opened is never changed, and nothing leaves your computer.
 
