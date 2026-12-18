@@ -62,7 +62,7 @@ function setFrozenThrough(c) {
   if (state.lay.frozenW > (viewport.clientWidth - state.gutterW) * 0.7) {
     state.frozenThrough = prev;
     layout();
-    setMessage("고정할 열이 너무 넓습니다 (화면 폭의 70%까지)", true);
+    setMessage(tr("freezeTooWide"), true);
     return false;
   }
   render();
@@ -81,7 +81,7 @@ function maxFrozenRows() {
 
 function freezeRows(count) {
   if (count > maxFrozenRows()) {
-    setMessage(`행은 최대 ${maxFrozenRows()}개까지 고정할 수 있습니다 (화면 높이의 절반)`, true);
+    setMessage(tr("freezeRowsMax", { n: maxFrozenRows() }), true);
     return false;
   }
   state.frozenRows = count;
@@ -155,32 +155,32 @@ function headerMenu(c, x, y) {
   const busy = state.applying;
   const hiddenCount = state.hidden.size;
   showMenu(x, y, [
-    { label: "오름차순 정렬", action: () => setSort(c, false), disabled: busy },
-    { label: "내림차순 정렬", action: () => setSort(c, true), disabled: busy },
-    { label: "정렬 해제", action: () => setSort(null), disabled: busy || !sorted },
+    { label: tr("sortAsc"), action: () => setSort(c, false), disabled: busy },
+    { label: tr("sortDesc"), action: () => setSort(c, true), disabled: busy },
+    { label: tr("sortClear"), action: () => setSort(null), disabled: busy || !sorted },
     "-",
-    { label: "이 열로 필터", action: () => filterByColumn(c) },
-    { label: "열 이름 복사", action: () => copyColumnName(c) },
+    { label: tr("filterByColumn"), action: () => filterByColumn(c) },
+    { label: tr("copyColumnName"), action: () => copyColumnName(c) },
     "-",
-    { label: "여기까지 열 고정", action: () => freezeColumnsThrough(c) },
-    { label: "열 고정 해제", action: () => freezeColumnsThrough(null), disabled: state.lay.frozen.length === 0 },
+    { label: tr("freezeColumnsHere"), action: () => freezeColumnsThrough(c) },
+    { label: tr("unfreezeColumns"), action: () => freezeColumnsThrough(null), disabled: state.lay.frozen.length === 0 },
     "-",
-    { label: "왼쪽으로 이동", action: () => moveColumn(c, -1), disabled: pos <= 0 },
-    { label: "오른쪽으로 이동", action: () => moveColumn(c, 1), disabled: pos >= shown.length - 1 },
-    { label: "열 숨기기", action: () => hideColumn(c), disabled: shown.length <= 1 },
-    { label: `숨긴 열 모두 표시 (${hiddenCount})`, action: showAllColumns, disabled: hiddenCount === 0 },
+    { label: tr("moveLeft"), action: () => moveColumn(c, -1), disabled: pos <= 0 },
+    { label: tr("moveRight"), action: () => moveColumn(c, 1), disabled: pos >= shown.length - 1 },
+    { label: tr("hideColumn"), action: () => hideColumn(c), disabled: shown.length <= 1 },
+    { label: tr("showHidden", { n: hiddenCount }), action: showAllColumns, disabled: hiddenCount === 0 },
   ]);
 }
 
 function cellMenu(d, c, x, y) {
   const frozen = state.frozenRows > 0 || state.lay.frozen.length > 0;
   showMenu(x, y, [
-    { label: "셀 복사", hint: "Ctrl+C", action: () => copyCell(d, c), disabled: c < 0 },
-    { label: "행 복사", hint: "Ctrl+Shift+C", action: () => copyRow(d) },
+    { label: tr("copyCell"), hint: "Ctrl+C", action: () => copyCell(d, c), disabled: c < 0 },
+    { label: tr("copyRow"), hint: "Ctrl+Shift+C", action: () => copyRow(d) },
     "-",
-    { label: "여기까지 행 고정", action: () => freezeRows(d + 1) },
-    { label: "틀 고정 (위쪽 행, 왼쪽 열)", action: () => freezePanes(d, c), disabled: c < 0 },
-    { label: "고정 모두 해제", action: unfreezeAll, disabled: !frozen },
+    { label: tr("freezeRowsHere"), action: () => freezeRows(d + 1) },
+    { label: tr("freezePanes"), action: () => freezePanes(d, c), disabled: c < 0 },
+    { label: tr("unfreezeAll"), action: unfreezeAll, disabled: !frozen },
   ]);
 }
 
@@ -230,9 +230,9 @@ async function fullRow(d) {
 async function copyColumnName(c) {
   try {
     await copyText(columnLabel(c));
-    setMessage("열 이름을 복사했습니다");
+    setMessage(tr("columnNameCopied"));
   } catch (e) {
-    setMessage(`복사 오류: ${errorText(e)}`, true);
+    setMessage(tr("copyError", { error: errorText(e) }), true);
   }
 }
 
@@ -241,9 +241,9 @@ async function copyCell(d, c) {
     const cells = await fullRow(d);
     if (!cells) return;
     await copyText(cells[c] ?? "");
-    setMessage("셀을 복사했습니다");
+    setMessage(tr("cellCopied"));
   } catch (e) {
-    setMessage(`복사 오류: ${errorText(e)}`, true);
+    setMessage(tr("copyError", { error: errorText(e) }), true);
   }
 }
 
@@ -254,8 +254,8 @@ async function copyRow(d) {
     if (!cells) return;
     const quote = (s) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
     await copyText(state.lay.shown.map((c) => quote(cells[c] ?? "")).join("\t"));
-    setMessage("행을 복사했습니다 (탭 구분)");
+    setMessage(tr("rowCopied"));
   } catch (e) {
-    setMessage(`복사 오류: ${errorText(e)}`, true);
+    setMessage(tr("copyError", { error: errorText(e) }), true);
   }
 }

@@ -8,31 +8,29 @@
 </head>
 <body>
   <header class="toolbar">
-    <button id="btn-open" title="파일 열기 (Ctrl+O)">열기</button>
-    <button id="btn-save" title="구분자나 인코딩을 바꿔 새 파일로 저장 (Ctrl+S)">다른 이름으로 저장</button>
-    <label class="check"><input type="checkbox" id="opt-header" checked /> 첫 행 헤더</label>
-    <label class="check"><input type="checkbox" id="opt-quote" checked /> 따옴표 인식</label>
-    <label class="check">구분자
-      <select id="opt-delim" title="열을 나누는 문자">
-        <option value="">자동</option>
-      </select>
+    <button id="btn-open" data-t="open" data-t-title="open.tip"></button>
+    <button id="btn-save" data-t="saveAs" data-t-title="saveAs.tip"></button>
+    <label class="check"><input type="checkbox" id="opt-header" checked /> <span data-t="header"></span></label>
+    <label class="check"><input type="checkbox" id="opt-quote" checked /> <span data-t="quote"></span></label>
+    <label class="check"><span data-t="delimiter"></span>
+      <select id="opt-delim" data-t-title="delimiter.tip"></select>
     </label>
     <input id="delim-custom" type="text" maxlength="16" spellcheck="false" hidden
-      placeholder="예: ^, ||" title="구분자를 입력하고 Enter. 안 보이는 문자는 \t, \x01처럼 입력" aria-label="구분자 직접 입력" />
+      data-t-placeholder="delimCustom.ph" data-t-title="delimCustom.tip" data-t-aria-label="delimCustom.aria" />
     <div class="spacer"></div>
-    <input id="goto" type="number" min="1" placeholder="행 이동 (Ctrl+G)" />
-    <input id="search" type="search" placeholder="검색 (Ctrl+F, Enter 다음, Shift+Enter 이전)" />
-    <label class="check"><input type="checkbox" id="search-case" /> 대소문자 구분</label>
-    <button id="btn-prev" title="이전 검색 결과 (Shift+F3)">이전</button>
-    <button id="btn-find" title="다음 검색 결과 (F3)">다음</button>
+    <input id="goto" type="number" min="1" data-t-placeholder="goto.ph" />
+    <input id="search" type="search" data-t-placeholder="search.ph" />
+    <label class="check"><input type="checkbox" id="search-case" /> <span data-t="matchCase"></span></label>
+    <button id="btn-prev" data-t="prev" data-t-title="prev.tip"></button>
+    <button id="btn-find" data-t="next" data-t-title="next.tip"></button>
   </header>
-  <nav id="tabs" class="tabs" aria-label="열린 파일"></nav>
+  <nav id="tabs" class="tabs" data-t-aria-label="tabs.aria"></nav>
   <div class="filter-bar" id="filter-bar">
-    <label for="f-col">필터</label>
-    <select id="f-col" title="필터할 열"></select>
-    <select id="f-op" title="조건">
-      <option value="contains">포함</option>
-      <option value="regex">정규식</option>
+    <label for="f-col" data-t="filter"></label>
+    <select id="f-col" data-t-title="filterCol.tip"></select>
+    <select id="f-op" data-t-title="filterOp.tip">
+      <option value="contains" data-t="op.contains"></option>
+      <option value="regex" data-t="op.regex"></option>
       <option value="eq">=</option>
       <option value="ne">!=</option>
       <option value="gt">&gt;</option>
@@ -40,16 +38,16 @@
       <option value="lt">&lt;</option>
       <option value="le">&lt;=</option>
     </select>
-    <input id="filter" type="text" spellcheck="false" placeholder="값 (Ctrl+L)  예: 서울, ^user_1, 1000" />
-    <label class="check" id="f-case-label"><input type="checkbox" id="f-case" /> 대소문자 구분</label>
-    <button id="btn-apply" title="필터 적용 (Enter)">적용</button>
-    <button id="btn-clear" title="필터와 정렬 해제">해제</button>
-    <span class="hint">헤더 클릭: 열 선택, 우클릭: 메뉴 (정렬, 고정, 숨기기, 복사)</span>
+    <input id="filter" type="text" spellcheck="false" data-t-placeholder="filter.ph" />
+    <label class="check" id="f-case-label"><input type="checkbox" id="f-case" /> <span data-t="matchCase"></span></label>
+    <button id="btn-apply" data-t="apply" data-t-title="apply.tip"></button>
+    <button id="btn-clear" data-t="clear" data-t-title="clear.tip"></button>
+    <span class="hint" data-t="filter.hint"></span>
   </div>
   <div id="notice" class="notice" role="alert" hidden>
     <span id="notice-text"></span>
     <button id="notice-ok"></button>
-    <button id="notice-no">그대로 두기</button>
+    <button id="notice-no" data-t="notice.keep"></button>
   </div>
   <div class="progress" id="progress"><div class="bar" id="progress-bar"></div></div>
 
@@ -58,40 +56,42 @@
       <div id="head" class="head"></div>
       <div id="rows" class="rows"></div>
     </div>
-    <div id="empty" class="empty">파일을 열거나 창에 끌어다 놓아 주세요</div>
+    <div id="empty" class="empty" data-t="empty"></div>
   </main>
 
-  <section id="inspector" class="inspector" aria-label="선택한 셀"></section>
+  <section id="inspector" class="inspector" data-t-aria-label="inspector.aria"></section>
   <footer class="statusbar">
-    <span id="st-file">파일 없음</span>
+    <span id="st-file"></span>
     <span id="st-msg" class="msg"></span>
     <span id="st-meta"></span>
+    <select id="lang" data-t-title="language" data-t-aria-label="language"></select>
   </footer>
   <div id="menu" class="menu" role="menu" hidden></div>
   <dialog id="save-dialog" class="save-dialog" aria-labelledby="save-title">
-    <h2 id="save-title">다른 이름으로 저장</h2>
-    <label>구분자
+    <h2 id="save-title" data-t="saveAs"></h2>
+    <label><span data-t="delimiter"></span>
       <select id="save-delim"></select>
     </label>
     <input id="save-custom" type="text" maxlength="16" spellcheck="false" hidden
-      placeholder="예: ^, ||" title="안 보이는 문자는 \t, \x01처럼 입력" aria-label="저장할 구분자 직접 입력" />
-    <label>인코딩
+      data-t-placeholder="delimCustom.ph" data-t-title="saveCustom.tip" data-t-aria-label="saveCustom.aria" />
+    <label><span data-t="encoding"></span>
       <select id="save-enc">
         <option value="utf8">UTF-8</option>
-        <option value="utf8bom">UTF-8 (BOM 포함, 엑셀용)</option>
+        <option value="utf8bom" data-t="utf8bom"></option>
         <option value="cp949">CP949 (EUC-KR)</option>
       </select>
     </label>
     <label class="check" id="save-view-row">
-      <input type="checkbox" id="save-view" /> 필터와 정렬 결과만 저장 (<span id="save-view-count"></span>)
+      <input type="checkbox" id="save-view" /> <span data-t="saveView"></span> (<span id="save-view-count"></span>)
     </label>
-    <p id="save-cols" class="save-hint">숨긴 열도 저장하고, 열 순서는 원본을 따릅니다</p>
+    <p id="save-cols" class="save-hint" data-t="saveCols"></p>
     <p id="save-note" class="save-note" role="status"></p>
     <div class="save-buttons">
-      <button id="save-cancel">취소</button>
-      <button id="save-ok">저장 위치 선택</button>
+      <button id="save-cancel" data-t="cancel"></button>
+      <button id="save-ok"></button>
     </div>
   </dialog>
+  <script src="i18n.js"></script>
   <script src="grid.js"></script>
   <script src="menu.js"></script>
   <script src="main.js"></script>
