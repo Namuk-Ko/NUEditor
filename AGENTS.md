@@ -95,6 +95,7 @@ cargo run --release --example bench -- big.csv --view         # 시간 재기
 | 알고 싶은 것 | 볼 곳 |
 |---|---|
 | 할 일, 우선순위, 기능별 설계 | [GitHub Issues](https://github.com/Namuk-Ko/NUEditor/issues) (본문 첫 줄이 우선순위) |
+| 어느 버전에 넣을지 | [Milestones](https://github.com/Namuk-Ko/NUEditor/milestones) (이슈 하나는 마일스톤 하나에만) |
 | 기능과 화면이 지켜야 할 규칙 | `docs/design-rules.md` |
 | 사용자에게 알린 기능, 속도, 아직 없는 기능 | `README.md`, `README.ko.md` |
 | 바꾼 이유와 검증 결과 | 머지된 PR 본문 |
@@ -117,9 +118,11 @@ cargo run --release --example bench -- big.csv --view         # 시간 재기
 
 ### 릴리스
 
+PR을 머지할 때마다 릴리스하지 않습니다. 마일스톤에 넣은 이슈가 모두 닫히면 그 버전을 냅니다. 사용자가 바로 겪는 버그만 예외로, 패치 버전(`0.1.2`)을 따로 냅니다. 릴리스 브랜치는 만들지 않고 main의 커밋에 태그를 답니다. 이미 낸 버전을 고쳐야 하는데 main에 아직 내보내면 안 되는 변경이 있으면, 그때 태그에서 브랜치를 땁니다.
+
 1. 버전을 `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`에서 함께 올리고, `package-lock.json`과 `Cargo.lock`도 맞춥니다. README에 적힌 버전도 고칩니다.
 2. Windows에서 `npx tauri build`로 `NUEditor_x.y.z_x64-setup.exe`를 만듭니다.
-3. 포터블 zip은 자동으로 만들어지지 않습니다. 같은 빌드의 `nueditor.exe`를 `NUEditor.exe`로 바꿔 `LICENSE.txt`와 함께 `NUEditor/` 폴더에 넣고 `NUEditor_x.y.z_x64-portable.zip`으로 묶습니다.
+3. 포터블 zip은 자동으로 만들어지지 않습니다. 같은 빌드의 `nueditor.exe`를 `NUEditor.exe`로 바꿔 `LICENSE.txt`와 함께 `NUEditor/` 폴더에 넣고 `NUEditor_x.y.z_x64-portable.zip`으로 묶습니다. Windows PowerShell의 `Compress-Archive`는 경로를 역슬래시로 저장해 다른 압축 해제 도구에서 깨질 수 있으니, Python `zipfile`처럼 `/`로 저장하는 도구를 씁니다.
 4. `Mac build`를 실행해 `NUEditor-mac`에서 dmg를 받습니다.
 5. 세 파일을 같은 커밋에서 만들었는지 확인하고 직접 실행해 봅니다.
 6. 릴리스에 올린 뒤 다시 받아 해시가 같은지 확인합니다.
