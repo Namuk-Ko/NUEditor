@@ -6,7 +6,7 @@
 
 가벼운 [EmEditor](https://www.emeditor.com/) 같은 프로그램이 필요해서 개인적으로 만들었습니다.
 
-> **테스트 버전(v0.1.0)입니다.** Windows 10 환경에서 테스트했으며 macOS에서는 앱이 켜지는지만 확인했습니다. 문제를 발견하면 [Issues](https://github.com/Namuk-Ko/NUEditor/issues)에 알려 주세요.
+> **테스트 버전(v0.1.1)입니다.** Windows 10 환경에서 테스트했으며 macOS에서는 앱이 켜지는지만 확인했습니다. 문제를 발견하면 [Issues](https://github.com/Namuk-Ko/NUEditor/issues)에 알려 주세요.
 
 ![미국 특허 청구항을 "battery"로 필터하고 "electrode"를 검색한 화면](docs/screenshot.png)
 
