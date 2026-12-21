@@ -6,7 +6,7 @@ These days, AI agents do much of the file reading for us. Still, there are alway
 
 I wanted something like a lightweight [EmEditor](https://www.emeditor.com/), so I built this as a personal project.
 
-> **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NUEditor/issues).
+> **This is a test version (v0.1.1).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NUEditor/issues).
 
 ![US patent claims filtered by "battery", with "electrode" as the search text](docs/screenshot.png)
 
