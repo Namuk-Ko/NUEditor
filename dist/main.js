@@ -85,7 +85,7 @@ function paintStatus() {
   const el = $("st-msg");
   el.textContent = state.msg;
   el.classList.toggle("error", state.msgError);
-  $("st-file").textContent = state.path || "파일 없음";
+  $("st-file").textContent = state.path || tr("noFile");
   $("st-file").title = state.path || "";
   $("st-meta").textContent = metaText(state);
   $("progress-bar").style.width = `${state.progress}%`;
@@ -119,8 +119,12 @@ function paintButtons() {
 // Size, rows without the header, and how the file was read.
 function metaText(t) {
   if (t.totalRows === 0) return "";
-  const rows = (t.totalRows - offset(t)).toLocaleString();
-  return `${rows}행 | ${formatBytes(t.size)} | ${t.enc === "EUC-KR" ? "CP949" : t.enc} | 구분자 ${delimiterName(t.delimUsed)}`;
+  return tr("meta", {
+    rows: rowsText(t.totalRows - offset(t)),
+    size: formatBytes(t.size),
+    enc: t.enc === "EUC-KR" ? "CP949" : t.enc,
+    delim: delimiterName(t.delimUsed),
+  });
 }
 
 function clearSelection(t) {
@@ -147,14 +151,14 @@ function renderTabs() {
   tabs.forEach((t) => {
     const el = document.createElement("div");
     el.className = t === state ? "tab active" : "tab";
-    el.title = `${t.path}\n다음 탭: Ctrl+Tab`;
+    el.title = tr("tab.tip", { path: t.path });
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = baseName(t.path);
     const close = document.createElement("button");
     close.className = "close";
     close.textContent = "×";
-    close.title = "닫기 (Ctrl+W)";
+    close.title = tr("close.tip");
     close.addEventListener("click", (e) => { e.stopPropagation(); closeTab(t); });
     el.addEventListener("mousedown", (e) => {
       if (e.button === 1) { e.preventDefault(); closeTab(t); }
@@ -230,7 +234,7 @@ async function openPath(path, t = null) {
     notice: null, scrollTop: 0, scrollLeft: 0,
   });
   layout(t);
-  setMessage("파일 여는 중...", false, t);
+  setMessage(tr("opening"), false, t);
   if (t === state) {
     viewport.scrollTop = 0;
     viewport.scrollLeft = 0;
@@ -263,7 +267,7 @@ async function pollStatus(t, gen, started) {
   const pct = s.total > 0 ? (100 * s.progress) / s.total : 100;
   setProgress(s.state === "loading" ? pct : 0, t);
   if (s.state === "loading") {
-    setMessage(`파일 여는 중... ${pct.toFixed(0)}%`, false, t);
+    setMessage(tr("openingPct", { pct: pct.toFixed(0) }), false, t);
     setTimeout(() => pollStatus(t, gen, started), 100);
     return;
   }
@@ -279,11 +283,9 @@ async function pollStatus(t, gen, started) {
   t.gutterW = Math.max(56, 20 + 8 * s.rows.toLocaleString().length);
   t.size = s.total;
   t.notice = s.check_delimiter && !t.noticeOff ? { current: s.delimiter, suggestion: s.suggestion } : null;
-  if (s.suspect_quotes) {
-    setMessage(`짝이 안 맞는 따옴표가 있어 행이 합쳐졌을 수 있습니다. '따옴표 인식'을 꺼 주세요.${t.dropped ? " 필터와 정렬은 해제했습니다." : ""}`, true, t);
-  } else {
-    setMessage(`파일을 열었습니다 (${secs}초)${t.dropped ? ". 필터와 정렬은 해제했습니다." : ""}`, false, t);
-  }
+  const dropped = t.dropped ? ` ${tr("droppedView")}` : "";
+  if (s.suspect_quotes) setMessage(tr("suspectQuotes") + dropped, true, t);
+  else setMessage(`${tr("opened", { secs })}${t.dropped ? "." : ""}${dropped}`, false, t);
   t.dropped = false;
   if (t === state) {
     paintStatus();
@@ -294,8 +296,9 @@ async function pollStatus(t, gen, started) {
 }
 
 // Every place that names or offers a delimiter uses this list.
-const DELIMITERS = { ",": "쉼표 (,)", "\t": "탭", "|": "파이프 (|)", ";": "세미콜론 (;)", "¶": "필크로우 (¶)" };
-const delimiterName = (d) => DELIMITERS[d] ?? (d === " " ? "공백" : `'${escapeDelimiter(d)}'`);
+const DELIMITERS = { ",": "delim.comma", "\t": "delim.tab", "|": "delim.pipe", ";": "delim.semicolon", "¶": "delim.pilcrow" };
+const delimiterName = (d) =>
+  DELIMITERS[d] ? tr(DELIMITERS[d]) : d === " " ? tr("delim.space") : `'${escapeDelimiter(d)}'`;
 
 // What to type for a delimiter: blanks and control characters as \t or \xHH.
 const escapeDelimiter = (d) =>
@@ -306,12 +309,19 @@ const unescapeDelimiter = (text) =>
   text.replace(/\\t|\\x([0-9a-f]{2})/gi, (m, hex) => (hex ? String.fromCharCode(parseInt(hex, 16)) : "\t"));
 
 const validDelimiter = (d) => d !== "" && !/["\r\n]/.test(d);
-const BAD_DELIMITER = "구분자를 입력해 주세요. 따옴표와 줄바꿈은 쓸 수 없습니다.";
-
-for (const id of ["opt-delim", "save-delim"]) {
-  for (const [d, name] of Object.entries(DELIMITERS)) $(id).append(new Option(name, d));
-  $(id).append(new Option("직접 입력", "custom"));
+// Fills both delimiter lists in the current language, keeping the choice.
+function fillDelimiterLists() {
+  for (const id of ["opt-delim", "save-delim"]) {
+    const sel = $(id);
+    const value = sel.value;
+    const options = id === "opt-delim" ? [new Option(tr("auto"), "")] : [];
+    for (const [d, key] of Object.entries(DELIMITERS)) options.push(new Option(tr(key), d));
+    options.push(new Option(tr("delim.custom"), "custom"));
+    sel.replaceChildren(...options);
+    sel.value = value;
+  }
 }
+fillDelimiterLists();
 
 function formatBytes(n) {
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -397,7 +407,7 @@ function columnLabel(c, t = state) {
 function refreshColumnSelect() {
   const sel = $("f-col");
   const frag = document.createDocumentFragment();
-  const all = new Option("행 전체", "");
+  const all = new Option(tr("allColumns"), "");
   frag.append(all);
   for (let c = 0; c < state.widths.length; c++) frag.append(new Option(columnLabel(c), String(c)));
   sel.replaceChildren(frag);
@@ -424,7 +434,7 @@ async function findNext(backward = false) {
   const g = geometry();
   const here = t.selected >= 0 ? t.selected : g.frozenRows + g.first - (backward ? 0 : 1);
   const from = backward ? here : here + 1;
-  setMessage("검색 중...", false, t);
+  setMessage(tr("searching"), false, t);
   try {
     let hit = await invoke("find", { tab: t.id, query, fromRow: from + off, view: inView, backward, matchCase });
     // A match in the header row does not count; search on past it.
@@ -433,11 +443,11 @@ async function findNext(backward = false) {
     }
     if (stale()) {
       // A newer search has its own message; otherwise the rows changed.
-      if (gen === t.findGen && t.msg === "검색 중...") setMessage("", false, t);
+      if (gen === t.findGen && t.msg === tr("searching")) setMessage("", false, t);
       return;
     }
     if (hit === null || hit < off) {
-      setMessage(`검색 결과가 없습니다: ${query.slice(0, 50)}`, false, t);
+      setMessage(tr("notFound", { query: query.slice(0, 50) }), false, t);
       return;
     }
     const { ids, rows } = await invoke("get_rows", { tab: t.id, start: hit, count: 1, view: inView });
@@ -448,10 +458,10 @@ async function findNext(backward = false) {
     const col = t.lay.shown.find((c) => occurrences(rows[0]?.[c] ?? "", re).length > 0) ?? -1;
     const wrapped = backward ? d >= from : d < from;
     const notes = [];
-    if (wrapped) notes.push(backward ? "끝에서 다시 검색" : "처음부터 다시 검색");
-    if (col < 0) notes.push("숨긴 열이나 화면에서 잘린 부분에 있음");
-    const row = (ids[0] - offset(t) + 1).toLocaleString();
-    setMessage(`${row}행에서 찾았습니다${notes.length ? ` (${notes.join(", ")})` : ""}`, false, t);
+    if (wrapped) notes.push(tr(backward ? "wrappedEnd" : "wrappedStart"));
+    if (col < 0) notes.push(tr("hiddenHit"));
+    const row = ids[0] - offset(t) + 1;
+    setMessage(`${tr("found", { row })}${notes.length ? ` (${notes.join(", ")})` : ""}`, false, t);
     const found = rows[0] ? { id: ids[0], cells: rows[0] } : null;
     if (t !== state) {
       Object.assign(t, { selected: d, activeCol: col, selCol: -1, selRow: found, reveal: true });
@@ -461,7 +471,7 @@ async function findNext(backward = false) {
     scrollToRow(d);
     scrollToColumn(col);
   } catch (e) {
-    if (!stale()) setMessage(`검색 오류: ${errorText(e)}`, true, t);
+    if (!stale()) setMessage(tr("searchError", { error: errorText(e) }), true, t);
   }
 }
 
@@ -472,7 +482,7 @@ async function gotoRow() {
   const total = t.totalRows - offset(t);
   if (!Number.isFinite(n) || total <= 0) return;
   if (n < 1 || n > total) {
-    setMessage(`1부터 ${total.toLocaleString()}까지 입력해 주세요`, true);
+    setMessage(tr("gotoRange", { total }), true);
     return;
   }
   let d = n - 1;
@@ -486,7 +496,7 @@ async function gotoRow() {
     }
     if (t !== state || cacheGen !== t.cacheGen) return;
     if (d === null) {
-      setMessage(`${n.toLocaleString()}행은 지금 필터 결과에 없습니다`, true);
+      setMessage(tr("notInView", { row: n }), true);
       return;
     }
   }
@@ -512,9 +522,11 @@ function paintCase() {
   $("f-case-label").hidden = !["contains", "regex", "eq", "ne"].includes(state.filter.op);
 }
 
-const OP_LABELS = { contains: "포함", regex: "정규식", eq: "=", ne: "!=", gt: ">", ge: ">=", lt: "<", le: "<=" };
+const OP_SIGNS = { eq: "=", ne: "!=", gt: ">", ge: ">=", lt: "<", le: "<=" };
+// Built when shown, so it follows a change of language.
+const opLabel = (op) => OP_SIGNS[op] ?? tr(`op.${op}`);
 
-// What to highlight for a filter, and its label.
+// What to highlight for a filter.
 function filterMarks(f) {
   const col = f.col === "" ? null : Number(f.col);
   let re = null;
@@ -530,40 +542,41 @@ function filterMarks(f) {
       try { re = new RegExp(src, flags); } catch { re = null; }
     }
   }
-  return { col, op: f.op, value: f.value, re, label: `${OP_LABELS[f.op] ?? f.op} ${f.value}` };
+  return { col, op: f.op, value: f.value, re };
 }
 
-// Korean text for every error the engine returns. An unknown one is shown as
-// it is, after a Korean introduction.
+// Interface text for every error the engine returns, by text key. An
+// unknown one is shown as it is, after an introduction.
 const ERRORS = [
-  [/^cannot (open|map) file: (.*)/s, "파일을 열지 못했습니다", 2],
-  [/^UTF-16 files/, "UTF-16 파일은 아직 열 수 없습니다. UTF-8로 저장한 파일을 열어 주세요."],
-  [/^the delimiter does not exist in (EUC-KR|UTF-8|the encoding of the open file)$/, "이 구분자는 열린 파일의 인코딩에 없는 문자라 쓸 수 없습니다"],
-  [/^the delimiter does not exist in this encoding/, "이 구분자는 선택한 인코딩으로 저장할 수 없습니다"],
-  [/^unsupported delimiter/, "이 구분자는 쓸 수 없습니다"],
-  [/^invalid regex: (.*)/s, "정규식이 올바르지 않습니다", 1],
-  [/^choose a column to compare/, "값을 비교하려면 열을 골라 주세요"],
-  [/^text is too long/, "글자가 너무 깁니다"],
-  [/^too many rows/, "행이 너무 많아 필터와 정렬을 쓸 수 없습니다"],
-  [/^tab is closed/, "닫힌 탭입니다"],
-  [/^file is still loading/, "파일을 여는 중입니다. 잠시 뒤에 다시 해 주세요."],
-  [/^no filter is active/, "필터나 정렬이 이미 해제되었습니다"],
-  [/^row out of range/, "없는 행입니다"],
-  [/^the row is too long to copy/, "행이 너무 길어 복사할 수 없습니다"],
-  [/^a row is too long/, "한 행이 너무 길어 저장할 수 없습니다. '따옴표 인식'이 켜져 있으면 끄고 다시 저장해 주세요."],
-  [/^the file is open/, "지금 열려 있는 파일에는 덮어쓸 수 없습니다. 다른 이름을 골라 주세요."],
-  [/^cannot (create|write|replace) file: (.*)/s, "파일을 저장하지 못했습니다", 2],
-  [/^cancelled/, "취소했습니다"],
+  [/^cannot (open|map) file: (.*)/s, "err.open", 2],
+  [/^UTF-16 files/, "err.utf16"],
+  [/^the delimiter does not exist in (EUC-KR|UTF-8|the encoding of the open file)$/, "err.delimNotInFile"],
+  [/^the delimiter does not exist in this encoding/, "err.delimNotInSave"],
+  [/^unsupported delimiter/, "err.badDelimiter"],
+  [/^invalid regex: (.*)/s, "err.badRegex", 1],
+  [/^choose a column to compare/, "err.chooseColumn"],
+  [/^text is too long/, "err.tooLong"],
+  [/^too many rows/, "err.tooManyRows"],
+  [/^tab is closed/, "err.tabClosed"],
+  [/^file is still loading/, "err.loading"],
+  [/^no filter is active/, "err.noView"],
+  [/^row out of range/, "err.noRow"],
+  [/^the row is too long to copy/, "err.rowTooLong"],
+  [/^a row is too long/, "err.recordTooLong"],
+  [/^the file is open/, "err.fileOpen"],
+  [/^cannot (create|write|replace) file: (.*)/s, "err.save", 2],
+  [/^cancelled/, "err.cancelled"],
 ];
 
 function errorText(e) {
   const s = String(e);
-  for (const [pattern, text, detail] of ERRORS) {
+  for (const [pattern, key, detail] of ERRORS) {
     const m = s.match(pattern);
+    const text = m && tr(key);
     // The regex engine draws the spot over several lines; its last line says why.
     if (m) return detail ? `${text} (${m[detail].trim().split("\n").pop().replace(/^error: /, "")})` : text;
   }
-  return `예상하지 못한 문제가 생겼습니다 (${s})`;
+  return tr("unexpected", { error: s });
 }
 
 // Filters and sorts the active tab. `what` says what the user did: "filter"
@@ -584,7 +597,7 @@ async function applyView(what, prevSort = state.sort) {
   }
   const f = t.applied;
   if (!f && !t.sort) {
-    clearView(t, what === "sort" ? "정렬을 해제했습니다" : "필터를 해제했습니다");
+    clearView(t, tr(what === "sort" ? "sortCleared" : "filterCleared"));
     return;
   }
   // Opening, clearing or closing bumps viewGen, so a result that arrives
@@ -600,8 +613,8 @@ async function applyView(what, prevSort = state.sort) {
     const pct = p.total > 0 ? (100 * p.done) / p.total : 0;
     setProgress(pct, t);
     // Ordering comes after the keys are read and has no progress of its own.
-    const step = p.phase === "filter" ? "필터 적용 중" : pct < 100 ? "정렬 중" : "정렬 마무리 중";
-    setMessage(`${step}... ${pct.toFixed(0)}%`, false, t);
+    const step = p.phase === "filter" ? "filtering" : pct < 100 ? "sorting" : "sortFinishing";
+    setMessage(tr(step, { pct: pct.toFixed(0) }), false, t);
   }, 150);
   try {
     const info = await invoke("apply_view", {
@@ -617,9 +630,9 @@ async function applyView(what, prevSort = state.sort) {
     t.scrollTop = 0;
     if (t === state) { hideMenu(); viewport.scrollTop = 0; }
     const secs = (info.ms / 1000).toFixed(2);
-    const done = what === "sort" && !t.sort ? "정렬을 해제했습니다"
-      : what === "sort" || !f ? "정렬했습니다" : `필터 결과 ${info.count.toLocaleString()}행`;
-    setMessage(`${done} (${secs}초)`, false, t);
+    const done = what === "sort" && !t.sort ? tr("sortCleared")
+      : what === "sort" || !f ? tr("sorted") : tr("filterResult", { rows: rowsText(info.count) });
+    setMessage(tr("timed", { what: done, secs }), false, t);
   } catch (e) {
     if (stale()) return;
     // The backend keeps the previous result, so the conditions go back too.
@@ -630,9 +643,9 @@ async function applyView(what, prevSort = state.sort) {
       resetCache(t);
       if (t === state) paintChrome();
     }
-    const name = what === "sort" || !f ? "정렬" : "필터";
-    if (String(e) === "cancelled") setMessage(`${name} 적용을 취소했습니다`, false, t);
-    else setMessage(`${name} 오류: ${errorText(e)}`, true, t);
+    const name = what === "sort" || !f ? "sort" : "filter";
+    if (String(e) === "cancelled") setMessage(tr(`${name}Cancelled`), false, t);
+    else setMessage(tr(`${name}Error`, { error: errorText(e) }), true, t);
   } finally {
     clearInterval(timer);
     if (stale()) return;
@@ -680,7 +693,7 @@ function toggleSort(c) {
 // ---------- events ----------
 
 async function pickAndOpen() {
-  const path = await invoke("pick_file");
+  const path = await invoke("pick_file", { allFiles: tr("allFiles") });
   if (path) openPath(path);
 }
 
@@ -691,7 +704,7 @@ $("btn-apply").addEventListener("click", () => applyView("filter"));
 $("btn-clear").addEventListener("click", () => {
   $("filter").value = "";
   readFilter();
-  clearView(state, "필터와 정렬을 해제했습니다");
+  clearView(state, tr("viewCleared"));
 });
 for (const id of ["f-col", "f-op", "f-case"]) $(id).addEventListener("change", readFilter);
 $("filter").addEventListener("input", readFilter);
@@ -731,11 +744,11 @@ function paintNotice() {
   const n = state.notice;
   $("notice").hidden = !n;
   if (!n) return;
-  const now = `현재 구분자: ${delimiterName(n.current)}.`;
+  const current = tr("noticeCurrent", { delim: delimiterName(n.current) });
   $("notice-text").textContent = n.suggestion
-    ? `구분자 확인이 필요합니다. ${now} 이 파일은 ${delimiterName(n.suggestion[0])} 기준으로 나누면 ${n.suggestion[1]}열로 맞습니다. 변경할까요?`
-    : `구분자 확인이 필요합니다. ${now} 이 구분자로는 열이 고르게 나뉘지 않습니다.`;
-  $("notice-ok").textContent = n.suggestion ? "변경" : "구분자 설정";
+    ? tr("noticeSuggest", { current, delim: delimiterName(n.suggestion[0]), cols: n.suggestion[1] })
+    : tr("noticeUneven", { current });
+  $("notice-ok").textContent = tr(n.suggestion ? "change" : "chooseDelimiter");
 }
 
 $("notice-ok").addEventListener("click", () => {
@@ -780,7 +793,7 @@ function typeDelimiter() {
   const text = $("delim-custom").value;
   const delim = unescapeDelimiter(text);
   if (validDelimiter(delim)) setDelimiter(delim, text);
-  else setMessage(BAD_DELIMITER, true);
+  else setMessage(tr("badDelimiter"), true);
 }
 viewport.addEventListener("scroll", scheduleRender, { passive: true });
 window.addEventListener("resize", scheduleRender);
@@ -825,6 +838,19 @@ listen("tauri://drag-drop", (e) => {
   if ($("save-dialog").open) return;
   const paths = (e.payload && e.payload.paths) || [];
   for (const p of paths) openPath(p);
+});
+
+// The language list shows each language in its own name.
+for (const [code, name] of Object.entries(LANGS)) $("lang").append(new Option(name, code));
+$("lang").value = lang;
+$("lang").addEventListener("change", () => {
+  setLanguage($("lang").value);
+  hideMenu();
+  fillDelimiterLists();
+  // Shown messages were written in the old language.
+  for (const t of [...tabs, state]) t.msg = "";
+  paintChrome();
+  render();
 });
 
 paintChrome();

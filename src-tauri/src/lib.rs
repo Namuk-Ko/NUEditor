@@ -138,14 +138,15 @@ struct Progress {
     total: u64,
 }
 
+/// `all_files` names the "*" filter in the interface language.
 #[tauri::command]
-async fn pick_file(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Option<String> {
+async fn pick_file(all_files: String, app: tauri::AppHandle, window: tauri::WebviewWindow) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
             .set_parent(&window)
             .add_filter("CSV / TSV", &["csv", "tsv", "txt"])
-            .add_filter("모든 파일", &["*"])
+            .add_filter(&all_files, &["*"])
             .blocking_pick_file()
             .and_then(|p| p.into_path().ok())
             .map(|p| p.to_string_lossy().into_owned())
@@ -457,7 +458,13 @@ fn view_progress(tab: u32, state: State<'_, AppState>) -> Result<Progress, Strin
 }
 
 #[tauri::command]
-async fn pick_save_path(dir: String, name: String, app: tauri::AppHandle, window: tauri::WebviewWindow) -> Option<String> {
+async fn pick_save_path(
+    dir: String,
+    name: String,
+    all_files: String,
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
@@ -465,7 +472,7 @@ async fn pick_save_path(dir: String, name: String, app: tauri::AppHandle, window
             .set_directory(dir)
             .set_file_name(name)
             .add_filter("CSV / TSV", &["csv", "tsv", "txt"])
-            .add_filter("모든 파일", &["*"])
+            .add_filter(&all_files, &["*"])
             .blocking_save_file()
             .and_then(|p| p.into_path().ok())
             .map(|p| p.to_string_lossy().into_owned())

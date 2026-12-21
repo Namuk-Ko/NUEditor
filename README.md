@@ -6,7 +6,7 @@ These days, AI agents do much of the file reading for us. Still, there are alway
 
 I wanted something like a lightweight [EmEditor](https://www.emeditor.com/), so I built this as a personal project.
 
-> **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. The interface is in Korean for now. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NUEditor/issues).
+> **This is a test version (v0.1.0).** It has been tested on Windows 10. On macOS, we have only checked that the app starts. If you run into a problem, please [open an issue](https://github.com/Namuk-Ko/NUEditor/issues).
 
 ![US patent claims filtered by "battery", with "electrode" as the search text](docs/screenshot.png)
 
@@ -54,6 +54,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 **Viewing and exporting**
 - Freeze rows and columns, and hide, reorder or resize columns
 - Copy a cell or a row
+- Korean and English interface (it follows your system language, and you can change it in the status bar)
 - Save the whole file, or just the filtered and sorted rows, with another delimiter or encoding (UTF-8, UTF-8 with BOM, CP949)
 
 Click a column name to select the column. Right-click it to sort, freeze or hide it.
@@ -93,7 +94,6 @@ Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files we
 - Editing cells and replacing text
 - Combining several filter conditions
 - Opening UTF-16 files
-- An English interface
 
 ## Build from source
 

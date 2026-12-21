@@ -232,15 +232,15 @@ function headerCell(c) {
   if (f && f.col === c) cls += " filtered";
   const h = makeCell(cls, cellLeft(c), state.widths[c], columnLabel(c));
   h.dataset.col = c;
-  if (f && f.col === c) h.title = `필터: ${f.label}`;
+  if (f && f.col === c) h.title = tr("filterTip", { label: `${opLabel(f.op)} ${f.value}` });
   const sorted = state.sort && state.sort.col === c;
   const sortBtn = document.createElement("span");
   sortBtn.className = sorted ? "sortbtn on" : "sortbtn";
   sortBtn.textContent = sorted ? (state.sort.desc ? "▼" : "▲") : "▲";
-  sortBtn.title = "정렬 (오름차순, 내림차순, 해제)";
+  sortBtn.title = tr("sortButton.tip");
   const grip = document.createElement("div");
   grip.className = "grip";
-  grip.title = "드래그: 열 너비 조절, 더블클릭: 내용에 맞춤";
+  grip.title = tr("grip.tip");
   h.append(sortBtn, grip);
   return h;
 }
@@ -324,8 +324,8 @@ function select(d, col, row = d >= 0 ? getRow(source(d)) : null) {
 function paintInspector() {
   const { selRow: row, activeCol: c, selCol } = state;
   $("inspector").textContent = row && c >= 0
-    ? `${rowNumber(row.id).toLocaleString()}행 / ${columnLabel(c)}: ${row.cells[c] ?? ""}`
-    : selCol >= 0 ? `${columnLabel(selCol)} 열 선택` : "";
+    ? tr("inspectCell", { row: rowNumber(row.id), col: columnLabel(c), value: row.cells[c] ?? "" })
+    : selCol >= 0 ? tr("columnSelected", { col: columnLabel(selCol) }) : "";
 }
 
 // Header click: selects the whole column and makes it the filter target.
