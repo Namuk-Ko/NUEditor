@@ -425,6 +425,7 @@ async function findNext(backward = false) {
   const t = state;
   const query = $("search").value;
   const matchCase = $("search-case").checked;
+  const regex = $("search-regex").checked;
   if (!query || t.totalRows === 0 || t.id === null) return;
   const cacheGen = t.cacheGen;
   const gen = (t.findGen = next());
@@ -436,10 +437,10 @@ async function findNext(backward = false) {
   const from = backward ? here : here + 1;
   setMessage(tr("searching"), false, t);
   try {
-    let hit = await invoke("find", { tab: t.id, query, fromRow: from + off, view: inView, backward, matchCase });
+    let hit = await invoke("find", { tab: t.id, query, fromRow: from + off, view: inView, backward, matchCase, regex });
     // A match in the header row does not count; search on past it.
     if (!stale() && hit !== null && hit < off) {
-      hit = await invoke("find", { tab: t.id, query, fromRow: backward ? 0 : off, view: false, backward, matchCase });
+      hit = await invoke("find", { tab: t.id, query, fromRow: backward ? 0 : off, view: false, backward, matchCase, regex });
     }
     if (stale()) {
       // A newer search has its own message; otherwise the rows changed.
@@ -453,13 +454,15 @@ async function findNext(backward = false) {
     const { ids, rows } = await invoke("get_rows", { tab: t.id, start: hit, count: 1, view: inView });
     if (stale()) return;
     const d = hit - off;
-    const re = textPattern(query, matchCase);
+    const re = (regex ? regexPattern : textPattern)(query, matchCase);
     // Point at the matching cell too: in a wide file it is often off screen.
     const col = t.lay.shown.find((c) => occurrences(rows[0]?.[c] ?? "", re).length > 0) ?? -1;
     const wrapped = backward ? d >= from : d < from;
     const notes = [];
     if (wrapped) notes.push(tr(backward ? "wrappedEnd" : "wrappedStart"));
-    if (col < 0) notes.push(tr("hiddenHit"));
+    // A regex can match where JS sees nothing (\w is wider in Rust, an empty
+    // match is not marked), so only text proves the cell is out of sight.
+    if (col < 0 && !regex) notes.push(tr("hiddenHit"));
     const row = ids[0] - offset(t) + 1;
     setMessage(`${tr("found", { row })}${notes.length ? ` (${notes.join(", ")})` : ""}`, false, t);
     const found = rows[0] ? { id: ids[0], cells: rows[0] } : null;
@@ -533,14 +536,7 @@ function filterMarks(f) {
   if (f.op === "contains") {
     re = textPattern(f.value, f.matchCase);
   } else if (f.op === "regex") {
-    // The backend uses Rust regex; JS accepts nearly all of it. Without a
-    // working translation the rows still show, just without marks.
-    let src = f.value;
-    let flags = f.matchCase ? "g" : "gi";
-    if (src.startsWith("(?i)")) { src = src.slice(4); flags = "gi"; }
-    try { re = new RegExp(src, flags + "u"); } catch {
-      try { re = new RegExp(src, flags); } catch { re = null; }
-    }
+    re = regexPattern(f.value, f.matchCase);
   }
   return { col, op: f.op, value: f.value, re };
 }
@@ -724,6 +720,7 @@ onEnter("delim-custom", typeDelimiter);
 // Matches in visible cells are highlighted while typing.
 $("search").addEventListener("input", scheduleRender);
 $("search-case").addEventListener("change", scheduleRender);
+$("search-regex").addEventListener("change", scheduleRender);
 $("opt-header").addEventListener("change", () => {
   state.headerOn = $("opt-header").checked;
   // Row numbers and column names depend on the header row; resetting the

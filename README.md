@@ -45,7 +45,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Read quoted cells that contain commas or line breaks
 
 **Finding data**
-- Search the whole file
+- Search the whole file, for text or a regular expression
 - Filter rows by text, regular expression or comparison
 - Match or ignore case when you search and filter
 - Highlight the text that matched

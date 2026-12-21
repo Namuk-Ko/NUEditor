@@ -4,10 +4,13 @@
 use crate::text;
 use encoding_rs::{Encoding, UTF_8};
 
-/// A literal text to look for, in the file's encoding.
+/// A text, or a regular expression, to look for in the file's encoding.
 pub struct Matcher {
     enc: &'static Encoding,
     value: String,
+    /// `value` is a regular expression. Its matches cannot be found by
+    /// scanning raw bytes (anchors, quotes), so each cell is tested.
+    regex: bool,
     /// Runs on raw bytes. Exact for UTF-8; for CP949 every true match passes
     /// but others can too, so a hit is confirmed on decoded text. None if no
     /// such test exists for the value.
@@ -32,11 +35,28 @@ impl Matcher {
         let value = value.to_string();
         Ok(if enc == UTF_8 {
             let re = regex::bytes::Regex::new(&literal).map_err(|_| "text is too long")?;
-            Matcher { enc, value, quick: Some(re), exact: None }
+            Matcher { enc, value, regex: false, quick: Some(re), exact: None }
         } else {
             let re = regex::Regex::new(&literal).map_err(|_| "text is too long")?;
-            Matcher { enc, quick: byte_test(enc, &value, match_case), value, exact: Some(re) }
+            Matcher { enc, quick: byte_test(enc, &value, match_case), value, regex: false, exact: Some(re) }
         })
+    }
+
+    /// Matches bytes in which the regular expression `pattern` finds a match.
+    pub fn regex(enc: &'static Encoding, pattern: &str, match_case: bool) -> Result<Self, String> {
+        let invalid = |e: regex::Error| format!("invalid regex: {e}");
+        let value = pattern.to_string();
+        Ok(if enc == UTF_8 {
+            let re = regex::bytes::RegexBuilder::new(pattern).case_insensitive(!match_case).build().map_err(invalid)?;
+            Matcher { enc, value, regex: true, quick: Some(re), exact: None }
+        } else {
+            let re = regex::RegexBuilder::new(pattern).case_insensitive(!match_case).build().map_err(invalid)?;
+            Matcher { enc, value, regex: true, quick: None, exact: Some(re) }
+        })
+    }
+
+    pub fn is_regex(&self) -> bool {
+        self.regex
     }
 
     pub fn is_match(&self, bytes: &[u8]) -> bool {

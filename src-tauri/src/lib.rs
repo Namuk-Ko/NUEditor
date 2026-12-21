@@ -294,7 +294,9 @@ async fn get_rows(
 
 /// Next match at or after `from_row` (or, with `backward`, the last one
 /// before it), wrapping: a file row, or a view position when `view` is true.
+/// With `regex`, `query` is a regular expression tested on each cell.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // each is a separate argument of the call from the UI
 async fn find(
     tab: u32,
     query: String,
@@ -302,6 +304,7 @@ async fn find(
     view: bool,
     backward: bool,
     match_case: bool,
+    regex: bool,
     state: State<'_, AppState>,
 ) -> Result<Option<usize>, String> {
     let t = state.tab(tab)?;
@@ -309,7 +312,11 @@ async fn find(
     if query.is_empty() {
         return Ok(None);
     }
-    let m = Matcher::new(doc.enc, &query, match_case)?;
+    let m = if regex {
+        Matcher::regex(doc.enc, &query, match_case)?
+    } else {
+        Matcher::new(doc.enc, &query, match_case)?
+    };
     let rows = if view {
         Some(lock(&t.view).rows.clone().ok_or("no filter is active")?)
     } else {

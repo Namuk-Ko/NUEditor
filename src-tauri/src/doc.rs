@@ -207,6 +207,9 @@ impl Document {
 
     /// Tests whole rows with `m`: a row matches if the value of a cell does.
     pub(crate) fn row_test<'a>(&'a self, m: &'a Matcher) -> RowTest<'a> {
+        if m.is_regex() {
+            return RowTest { doc: self, m, by_cell: true, scan: false };
+        }
         // Ignoring case, the long s matches an s as well.
         let fold = |s: &str| s.to_lowercase().replace('\u{17f}', "s");
         let value = fold(m.value());
@@ -551,6 +554,33 @@ mod tests {
         assert_eq!(find("kim,서울"), None);
         assert_eq!(find("a,b"), Some(3));
         assert_eq!(doc.find_in_view(&exact(&doc, "a,b"), &[2, 3], 0), Some(1));
+        drop(doc);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn regex_search_tests_each_cell() {
+        for enc in [encoding_rs::UTF_8, encoding_rs::EUC_KR] {
+            let (doc, path) = doc_from(&text::encode(enc, "h,v\nkim,서울\n\"say \"\"hi\"\"\",x\nID-42,y\nid-7,z\n"));
+            let re = |p: &str, case| Matcher::regex(enc, p, case).unwrap();
+            // Anchors apply to a cell, not the row, and quotes are undone.
+            assert_eq!(doc.find(&re("^서울$", false), 0), Some(1));
+            assert_eq!(doc.find(&re("^say \"hi\"$", false), 0), Some(2));
+            assert_eq!(doc.find(&re(r"^id-\d+$", false), 0), Some(3));
+            assert_eq!(doc.find(&re(r"^id-\d+$", true), 0), Some(4));
+            assert_eq!(doc.find_back(&re(r"\d", false), 0), Some(4));
+            assert_eq!(doc.find_in_view(&re("^x$", false), &[4, 3, 2], 0), Some(2));
+            // A match never runs from one cell into the next.
+            assert_eq!(doc.find(&re("kim,", false), 0), None);
+            drop(doc);
+            std::fs::remove_file(path).unwrap();
+        }
+        assert!(Matcher::regex(encoding_rs::UTF_8, "(", false).err().unwrap().starts_with("invalid regex"));
+        // Classes are Unicode, and an empty cell matches an empty pattern.
+        let (doc, path) = doc_from("h,v\n-,-\n서울,-\n-,\n".as_bytes());
+        let re = |p: &str| Matcher::regex(doc.enc, p, false).unwrap();
+        assert_eq!(doc.find(&re(r"^\w+$"), 1), Some(2));
+        assert_eq!(doc.find(&re("^$"), 1), Some(3));
         drop(doc);
         std::fs::remove_file(path).unwrap();
     }
