@@ -1,7 +1,7 @@
 //! Filtering and sorting without a database. Both scan the memory map in
 //! parallel and return file rows, so nothing is copied up front.
 
-use crate::doc::Document;
+use crate::doc::{Document, RowTest};
 use crate::matcher::Matcher;
 use crate::{parse, text};
 use encoding_rs::{Encoding, UTF_8};
@@ -36,6 +36,14 @@ pub struct Filter {
     /// For every operator except the ordering ones.
     #[serde(default)]
     pub match_case: bool,
+}
+
+/// Conditions applied together: a row passes if all of them hold or, with
+/// `any`, if at least one does.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+pub struct Filters {
+    pub conditions: Vec<Filter>,
+    pub any: bool,
 }
 
 enum Pattern {
@@ -180,11 +188,44 @@ fn is_grouped(s: &str) -> bool {
     n > 0
 }
 
+/// One condition, ready to test rows of `doc`.
+struct Condition<'a> {
+    doc: &'a Document,
+    column: Option<usize>,
+    pattern: &'a Pattern,
+    /// Tests the whole row for a text in one go.
+    row: Option<RowTest<'a>>,
+}
+
+impl<'a> Condition<'a> {
+    fn new(doc: &'a Document, column: Option<usize>, pattern: &'a Pattern) -> Self {
+        let row = match pattern {
+            Pattern::Literal(m) if column.is_none() => Some(doc.row_test(m)),
+            _ => None,
+        };
+        Condition { doc, column, pattern, row }
+    }
+
+    fn matches(&self, r: usize) -> bool {
+        let doc = self.doc;
+        let test = |raw: &[u8]| self.pattern.matches(doc.enc, &parse::cell_value(raw, doc.quote_aware));
+        match (self.column, &self.row) {
+            (Some(c), _) => test(doc.cell_raw(r, c).unwrap_or(b"")),
+            (None, Some(t)) => t.matches(r),
+            // The whole row matches if any of its cells does.
+            (None, None) => {
+                let rec = doc.record(r);
+                doc.cell_spans(rec).any(|(s, e)| test(&rec[s..e]))
+            }
+        }
+    }
+}
+
 /// File rows in `[first, row_count)` that pass `f`, in file order.
 pub fn filter(
     doc: &Document,
     first: usize,
-    f: &Filter,
+    f: &Filters,
     done: &AtomicU64,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<u32>, String> {
@@ -192,23 +233,14 @@ pub fn filter(
     if n > u32::MAX as usize {
         return Err("too many rows to filter".into());
     }
-    let pattern = Pattern::new(doc.enc, f)?;
-    let rows = match &pattern {
-        Pattern::Literal(m) => Some(doc.row_test(m)),
-        _ => None,
-    };
-    let test = |r: usize| match f.column {
-        // The whole row matches if any of its cells does.
-        None => match &rows {
-            Some(t) => t.matches(r),
-            None => {
-                let rec = doc.record(r);
-                doc.cell_spans(rec).any(|(s, e)| pattern.matches(doc.enc, &parse::cell_value(&rec[s..e], doc.quote_aware)))
-            }
-        },
-        Some(c) => {
-            let raw = doc.cell_raw(r, c).unwrap_or(b"");
-            pattern.matches(doc.enc, &parse::cell_value(raw, doc.quote_aware))
+    let patterns = f.conditions.iter().map(|c| Pattern::new(doc.enc, c)).collect::<Result<Vec<_>, _>>()?;
+    let conditions: Vec<_> =
+        f.conditions.iter().zip(&patterns).map(|(c, p)| Condition::new(doc, c.column, p)).collect();
+    let test = |r: usize| {
+        if f.any {
+            conditions.iter().any(|c| c.matches(r))
+        } else {
+            conditions.iter().all(|c| c.matches(r))
         }
     };
     let mut out = Vec::new();
@@ -375,9 +407,13 @@ mod tests {
         TempDoc(doc, path)
     }
 
+    fn one(f: Filter) -> Filters {
+        Filters { conditions: vec![f], any: false }
+    }
+
     fn run(d: &TempDoc, column: Option<usize>, op: Op, value: &str) -> Result<Vec<u32>, String> {
         let f = Filter { column, op, value: value.into(), match_case: false };
-        filter(&d.0, 1, &f, &AtomicU64::new(0), &|| false)
+        filter(&d.0, 1, &one(f), &AtomicU64::new(0), &|| false)
     }
 
     fn sorted(d: &TempDoc, col: usize, desc: bool) -> Vec<u32> {
@@ -386,6 +422,30 @@ mod tests {
     }
 
     const PEOPLE: &[u8] = b"name,city,amount\nkim,Seoul,1200\nlee,Busan,90\npark,seoul,\"1,500\"\nchoi,Seoul,abc\n";
+
+    #[test]
+    fn conditions_hold_together_or_one_at_a_time() {
+        let d = open(PEOPLE);
+        let go = |any, conditions: &[(Option<usize>, Op, &str)]| {
+            let conditions = conditions
+                .iter()
+                .map(|&(column, op, value)| Filter { column, op, value: value.into(), match_case: false })
+                .collect();
+            filter(&d.0, 1, &Filters { conditions, any }, &AtomicU64::new(0), &|| false)
+        };
+        let seoul = (Some(1), Op::Eq, "seoul");
+        let big = (Some(2), Op::Gt, "1000");
+        let busan = (None, Op::Contains, "busan");
+        assert_eq!(go(false, &[seoul, big]).unwrap(), vec![1, 3]);
+        assert_eq!(go(true, &[big, busan]).unwrap(), vec![1, 2, 3]);
+        assert_eq!(go(false, &[seoul, busan]).unwrap(), Vec::<u32>::new());
+        // The same column twice: a range, and either of two values.
+        assert_eq!(go(false, &[big, (Some(2), Op::Lt, "1500")]).unwrap(), vec![1]);
+        assert_eq!(go(true, &[(Some(0), Op::Eq, "kim"), (Some(0), Op::Regex, "^l")]).unwrap(), vec![1, 2]);
+        // One wrong condition fails the filter, even when the others decide.
+        assert!(go(true, &[seoul, (Some(0), Op::Regex, "(")]).is_err());
+        assert!(go(false, &[seoul, (None, Op::Gt, "1")]).is_err());
+    }
 
     #[test]
     fn contains_whole_row_and_column() {
@@ -422,7 +482,7 @@ mod tests {
     fn contains_matches_case_on_request() {
         let exact = |d: &TempDoc, value: &str| {
             let f = Filter { column: None, op: Op::Contains, value: value.into(), match_case: true };
-            filter(&d.0, 1, &f, &AtomicU64::new(0), &|| false).unwrap()
+            filter(&d.0, 1, &one(f), &AtomicU64::new(0), &|| false).unwrap()
         };
         let d = open("h\nBATTERY\nbattery\nÉTÉ\n".as_bytes());
         assert_eq!(exact(&d, "battery"), vec![2]);
@@ -437,7 +497,7 @@ mod tests {
         let d = open(PEOPLE);
         let go = |op, value: &str, match_case| {
             let f = Filter { column: Some(1), op, value: value.into(), match_case };
-            filter(&d.0, 1, &f, &AtomicU64::new(0), &|| false).unwrap()
+            filter(&d.0, 1, &one(f), &AtomicU64::new(0), &|| false).unwrap()
         };
         assert_eq!(go(Op::Regex, "^seoul$", false), vec![1, 3, 4]);
         assert_eq!(go(Op::Regex, "^seoul$", true), vec![3]);
@@ -526,7 +586,7 @@ mod tests {
     fn cancelled_scan_stops() {
         let d = open(PEOPLE);
         let f = Filter { column: None, op: Op::Contains, value: "x".into(), match_case: false };
-        assert!(filter(&d.0, 1, &f, &AtomicU64::new(0), &|| true).is_err());
+        assert!(filter(&d.0, 1, &one(f), &AtomicU64::new(0), &|| true).is_err());
     }
 
     #[test]

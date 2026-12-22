@@ -450,6 +450,7 @@ mod tests {
         let old = Matcher::new(doc.enc, "zebra", false).unwrap();
         assert_eq!(doc.find(&old, 0), None);
         let f = view::Filter { column: Some(1), op: view::Op::Contains, value: "aard".into(), match_case: false };
+        let f = view::Filters { conditions: vec![f], any: false };
         assert_eq!(view::filter(&doc, 1, &f, &AtomicU64::new(0), &|| false).unwrap(), vec![1]);
         let sorted = view::sort(&doc, &[1, 2, 3], 1, false, &AtomicU64::new(0), &|| false).unwrap();
         assert_eq!(sorted, vec![1, 2, 3]);
