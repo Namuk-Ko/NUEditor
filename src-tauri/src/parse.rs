@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 /// Cell delimiter: one or more bytes in the file's encoding.
+#[derive(Clone)]
 pub struct Delim {
     bytes: Vec<u8>,
     /// In CP949 the second byte of a character can equal a letter, or pair up

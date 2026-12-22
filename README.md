@@ -51,6 +51,11 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Highlight the text that matched
 - Sort numbers as numbers and text as text (values like `1,500` count as numbers)
 
+**Changing data**
+- Replace text in every column or one, in the whole file or only in the filtered rows
+- See how many places will change before replacing, and use regular expression groups (`(\d+)-(\d+)` to `$2-$1`)
+- Undo a replace. The original file is never changed: save the result as a new file, and you are asked before unsaved changes are discarded
+
 **Viewing and exporting**
 - Freeze rows and columns, and hide, reorder or resize columns
 - Copy a cell or a row
@@ -67,6 +72,8 @@ On macOS, you can use Cmd instead of Ctrl.
 |---|---|
 | Ctrl+O | Open a file |
 | Ctrl+S | Save as a new file |
+| Ctrl+H | Replace |
+| Ctrl+Z | Undo the last replace |
 | Ctrl+F | Go to the search box |
 | F3, Shift+F3 | Find next, find previous |
 | Ctrl+L | Go to the filter box |
@@ -76,7 +83,7 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+Home, Ctrl+End | First row, last row |
 | Ctrl+Tab | Next tab |
 | Ctrl+W | Close the tab |
-| Esc | Cancel a running filter or sort |
+| Esc | Cancel a running filter, sort or count |
 
 ## Speed
 
@@ -86,12 +93,13 @@ On macOS, you can use Cmd instead of Ctrl.
 | Search the whole file | 0.08 s | 0.07 s |
 | Filter | 0.12 to 0.60 s | 0.03 to 0.08 s |
 | Sort | 1.27 to 3.41 s | 0.09 to 0.79 s |
+| Replace in 200,000 rows (count, then replace) | - | 0.27 to 0.32 s |
 
 Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files were already in the operating system's cache, so opening a file for the first time takes longer, depending on your disk.
 
 ## Not available yet
 
-- Editing cells and replacing text
+- Editing cells
 - Combining several filter conditions
 - Opening UTF-16 files
 

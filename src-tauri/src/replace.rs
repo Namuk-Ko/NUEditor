@@ -1,0 +1,551 @@
+//! Replacing text in cells. A changed row is rebuilt from its cells, with the
+//! cells that did not change copied byte for byte, and kept in memory as a
+//! `doc::Edits` entry; the file itself is never written to.
+
+use crate::doc::{self, Document, MAX_RECORD_BYTES};
+use crate::matcher::Matcher;
+use crate::parse;
+use encoding_rs::{Encoding, UTF_8};
+use rayon::prelude::*;
+use serde::Deserialize;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Arc;
+
+/// Rows per step; cancellation and progress are checked between steps.
+const CHUNK: usize = 1 << 16;
+
+/// What to replace with what, and where.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spec {
+    pub find: String,
+    pub with: String,
+    #[serde(default)]
+    pub regex: bool,
+    #[serde(default)]
+    pub match_case: bool,
+    /// One column, or every column.
+    pub column: Option<usize>,
+}
+
+enum Re {
+    Bytes(regex::bytes::Regex),
+    Text(regex::Regex),
+}
+
+/// What became of one cell.
+enum Cell {
+    NoMatch,
+    /// It matched, but the result cannot be written back: bytes that do not
+    /// decode in a CP949 file, or a delimiter or line break in a file read
+    /// without quotes.
+    Unwritable,
+    Changed(Vec<u8>, usize),
+}
+
+/// A `Spec` ready to run on a document's rows.
+pub struct Replacer {
+    enc: &'static Encoding,
+    re: Re,
+    with: String,
+    /// `$1` and `${name}` in `with` stand for groups.
+    expand: bool,
+    /// Finds rows with a match quickly. None for a regex, which every row
+    /// is tested with anyway.
+    rows: Option<Matcher>,
+    column: Option<usize>,
+}
+
+/// A row after replacing.
+pub struct RowChange {
+    pub rec: Vec<u8>,
+    pub cells: usize,
+    pub hits: usize,
+    pub unwritable: usize,
+}
+
+impl Replacer {
+    pub fn new(enc: &'static Encoding, spec: &Spec) -> Result<Self, String> {
+        if spec.find.is_empty() {
+            return Err("nothing to replace".into());
+        }
+        if enc.encode(&spec.with).2 {
+            return Err(format!("the replacement does not exist in {}", enc.name()));
+        }
+        let pattern = if spec.regex { spec.find.clone() } else { regex::escape(&spec.find) };
+        let error = |e: regex::Error| {
+            if spec.regex { format!("invalid regex: {e}") } else { "text is too long".to_string() }
+        };
+        let re = if enc == UTF_8 {
+            Re::Bytes(
+                regex::bytes::RegexBuilder::new(&pattern).case_insensitive(!spec.match_case).build().map_err(error)?,
+            )
+        } else {
+            Re::Text(regex::RegexBuilder::new(&pattern).case_insensitive(!spec.match_case).build().map_err(error)?)
+        };
+        let rows = if spec.regex { None } else { Some(Matcher::new(enc, &spec.find, spec.match_case)?) };
+        Ok(Self { enc, re, with: spec.with.clone(), expand: spec.regex, rows, column: spec.column })
+    }
+
+    fn cell(&self, value: &[u8]) -> Cell {
+        match &self.re {
+            Re::Bytes(re) => {
+                let hits = re.find_iter(value).count();
+                if hits == 0 {
+                    return Cell::NoMatch;
+                }
+                let with = self.with.as_bytes();
+                let out = if self.expand {
+                    re.replace_all(value, with)
+                } else {
+                    re.replace_all(value, regex::bytes::NoExpand(with))
+                };
+                Cell::Changed(out.into_owned(), hits)
+            }
+            Re::Text(re) => {
+                // Bytes that do not decode would come back as U+FFFD.
+                let Some(text) = self.enc.decode_without_bom_handling_and_without_replacement(value) else {
+                    return if re.is_match(&self.enc.decode_without_bom_handling(value).0) {
+                        Cell::Unwritable
+                    } else {
+                        Cell::NoMatch
+                    };
+                };
+                let hits = re.find_iter(&text).count();
+                if hits == 0 {
+                    return Cell::NoMatch;
+                }
+                let out = if self.expand {
+                    re.replace_all(&text, self.with.as_str())
+                } else {
+                    re.replace_all(&text, regex::NoExpand(&self.with))
+                };
+                // Only text from the cell and from `with` is in `out`, and both
+                // exist in the encoding.
+                Cell::Changed(self.enc.encode(&out).0.into_owned(), hits)
+            }
+        }
+    }
+
+    /// `rec` with every match replaced, or None if nothing matches.
+    pub fn rewrite(&self, doc: &Document, rec: &[u8]) -> Option<RowChange> {
+        if let Some(m) = &self.rows {
+            if !doc.row_test(m).matches_record(rec) {
+                return None;
+            }
+        }
+        let mut change = RowChange { rec: Vec::new(), cells: 0, hits: 0, unwritable: 0 };
+        let mut copied = 0;
+        for (k, (s, e)) in doc.cell_spans(rec).enumerate() {
+            if self.column.is_some_and(|c| c != k) {
+                continue;
+            }
+            let raw = &rec[s..e];
+            let value = parse::cell_value(raw, doc.quote_aware);
+            let (new, hits) = match self.cell(&value) {
+                Cell::NoMatch => continue,
+                Cell::Unwritable => {
+                    change.unwritable += 1;
+                    continue;
+                }
+                Cell::Changed(new, hits) => (new, hits),
+            };
+            if new[..] == value[..] {
+                continue;
+            }
+            if !write_cell(doc, raw, &new, &rec[copied..s], &mut change.rec) {
+                change.unwritable += 1;
+                continue;
+            }
+            copied = e;
+            change.cells += 1;
+            change.hits += hits;
+        }
+        if change.cells == 0 && change.unwritable == 0 {
+            return None;
+        }
+        change.rec.extend_from_slice(&rec[copied..]);
+        Some(change)
+    }
+}
+
+/// Appends `before` and then a raw cell holding `value`, quoted where it has
+/// to be or where the old cell was. False, with nothing appended, if a file
+/// read without quotes cannot hold `value` in one cell.
+fn write_cell(doc: &Document, old_raw: &[u8], value: &[u8], before: &[u8], out: &mut Vec<u8>) -> bool {
+    let special = value.iter().any(|&b| b == b'\n' || b == b'\r') || doc.delim().clashes(value);
+    if !doc.quote_aware {
+        // Rows end at a line feed; a CR before it would join the line end.
+        if value.contains(&b'\n') || value.ends_with(b"\r") || doc.delim().clashes(value) {
+            return false;
+        }
+        out.extend_from_slice(before);
+        out.extend_from_slice(value);
+        return true;
+    }
+    out.extend_from_slice(before);
+    if !special && !value.contains(&b'"') && old_raw.first() != Some(&b'"') {
+        out.extend_from_slice(value);
+        return true;
+    }
+    out.push(b'"');
+    for &b in value {
+        if b == b'"' {
+            out.push(b'"');
+        }
+        out.push(b);
+    }
+    out.push(b'"');
+    true
+}
+
+/// What a replace would do, and the rows it would change.
+#[derive(Default)]
+pub struct Preview {
+    pub rows: u64,
+    pub cells: u64,
+    pub hits: u64,
+    /// Cells left as they are, as their result cannot be written back.
+    pub unwritable: u64,
+    /// Rows with a match that are too long to change in memory.
+    pub long_rows: u64,
+    /// The changes need more than the memory allowed. They are not kept, so
+    /// `changes` is empty.
+    pub too_big: bool,
+    pub changes: Vec<(usize, Arc<[u8]>)>,
+}
+
+/// Runs `r` over `count` rows, the `i`th being file row `row_at(i)`, and
+/// keeps the changed rows while they fit in `budget` bytes.
+pub fn preview<R>(
+    doc: &Document,
+    r: &Replacer,
+    count: usize,
+    row_at: R,
+    budget: usize,
+    done: &AtomicU64,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Preview, String>
+where
+    R: Fn(usize) -> usize + Sync,
+{
+    let mut p = Preview::default();
+    let mut used = 0usize;
+    let mut lo = 0;
+    while lo < count {
+        if cancelled() {
+            return Err("cancelled".into());
+        }
+        let hi = (lo + CHUNK).min(count);
+        let found: Vec<(usize, Option<RowChange>)> = (lo..hi)
+            .into_par_iter()
+            .filter_map(|i| {
+                let row = row_at(i);
+                if doc.full_record(row).len() > MAX_RECORD_BYTES {
+                    // The cut record tells whether there is a match in reach.
+                    return r.rewrite(doc, doc.record(row)).map(|_| (row, None));
+                }
+                r.rewrite(doc, doc.full_record(row)).map(|c| (row, Some(c)))
+            })
+            .collect();
+        for (row, change) in found {
+            let Some(c) = change else {
+                p.long_rows += 1;
+                continue;
+            };
+            p.unwritable += c.unwritable as u64;
+            if c.cells == 0 {
+                continue;
+            }
+            p.rows += 1;
+            p.cells += c.cells as u64;
+            p.hits += c.hits as u64;
+            if p.too_big {
+                continue;
+            }
+            used += doc::entry_bytes(&c.rec);
+            if used > budget {
+                p.too_big = true;
+                p.changes = Vec::new();
+                continue;
+            }
+            p.changes.push((row, c.rec.into()));
+        }
+        done.store(hi as u64, Relaxed);
+        lo = hi;
+    }
+    Ok(p)
+}
+
+/// One step that can be undone: each row it changed, with what the row was
+/// before (None: the row as in the file).
+pub type Step = Vec<(usize, Option<Arc<[u8]>>)>;
+
+/// Puts `changes` into a copy of `edits`. Returns the new edits and the step
+/// that undoes them.
+pub(crate) fn commit(edits: &doc::Edits, changes: Vec<(usize, Arc<[u8]>)>, version: u64) -> (doc::Edits, Step) {
+    let mut next = edits.clone();
+    let mut step = Vec::with_capacity(changes.len());
+    for (row, rec) in changes {
+        next.bytes += doc::entry_bytes(&rec);
+        let old = next.rows.insert(row, rec);
+        if let Some(o) = &old {
+            next.bytes -= doc::entry_bytes(o);
+        }
+        step.push((row, old));
+    }
+    next.version = version;
+    (next, step)
+}
+
+/// Undoes `step` on a copy of `edits`.
+pub(crate) fn undo(edits: &doc::Edits, step: Step, version: u64) -> doc::Edits {
+    let mut next = edits.clone();
+    for (row, old) in step.into_iter().rev() {
+        let gone = match old {
+            Some(rec) => {
+                next.bytes += doc::entry_bytes(&rec);
+                next.rows.insert(row, rec)
+            }
+            None => next.rows.remove(&row),
+        };
+        if let Some(g) = gone {
+            next.bytes -= doc::entry_bytes(&g);
+        }
+    }
+    next.version = version;
+    next
+}
+
+/// Memory a step keeps alive: the rows it would bring back.
+pub fn step_bytes(step: &Step) -> usize {
+    step.iter().map(|(_, old)| old.as_ref().map_or(16, |o| doc::entry_bytes(o))).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{save, text, view};
+    use encoding_rs::EUC_KR;
+    use std::sync::atomic::AtomicBool;
+
+    struct Temp(Vec<std::path::PathBuf>);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            for p in &self.0 {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    fn path(tmp: &mut Temp) -> std::path::PathBuf {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let p = std::env::temp_dir().join(format!("nu_replace_{}_{}.csv", std::process::id(), N.fetch_add(1, Relaxed)));
+        tmp.0.push(p.clone());
+        p
+    }
+
+    fn open(tmp: &mut Temp, bytes: &[u8], quote_aware: bool) -> Document {
+        let p = path(tmp);
+        std::fs::write(&p, bytes).unwrap();
+        Document::open(p.to_str().unwrap(), quote_aware, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap()
+    }
+
+    fn spec(find: &str, with: &str) -> Spec {
+        Spec { find: find.into(), with: with.into(), regex: false, match_case: false, column: None }
+    }
+
+    /// Previews `s` over every row but the header.
+    fn run(doc: &Document, s: &Spec, budget: usize) -> Preview {
+        let r = Replacer::new(doc.enc, s).unwrap();
+        let n = doc.row_count();
+        preview(doc, &r, n - 1, |i| i + 1, budget, &AtomicU64::new(0), &|| false).unwrap()
+    }
+
+    /// Replaces `s` and returns the new document and the undo step.
+    fn apply(doc: &Document, s: &Spec) -> (Document, Step) {
+        let p = run(doc, s, usize::MAX);
+        let (edits, step) = commit(doc.edits(), p.changes, doc.edits().version + 1);
+        (doc.with_edits(edits), step)
+    }
+
+    fn cells(doc: &Document) -> Vec<Vec<String>> {
+        doc.rows(0, doc.row_count(), 1000)
+    }
+
+    const PEOPLE: &str = "name,city,note\nkim,Seoul,\"a, b\"\nlee,seoul,\"say \"\"hi\"\"\"\npark,Busan,seoul\n";
+
+    #[test]
+    fn counts_and_replaces_ignoring_case_but_not_the_header() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, PEOPLE.replace("city", "seoul city").as_bytes(), true);
+        let p = run(&doc, &spec("seoul", "Busan"), usize::MAX);
+        assert_eq!((p.rows, p.cells, p.hits, p.unwritable, p.long_rows, p.too_big), (3, 3, 3, 0, 0, false));
+        let (doc, _) = apply(&doc, &spec("seoul", "Busan"));
+        let c = cells(&doc);
+        assert_eq!(c[0][1], "seoul city");
+        assert_eq!((c[1][1].as_str(), c[2][1].as_str(), c[3][2].as_str()), ("Busan", "Busan", "Busan"));
+        // Cells that did not change keep their quotes and bytes.
+        assert_eq!(doc.full_record(2), b"lee,Busan,\"say \"\"hi\"\"\"");
+    }
+
+    #[test]
+    fn one_column_and_matching_case() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, PEOPLE.as_bytes(), true);
+        let s = Spec { column: Some(1), match_case: true, ..spec("seoul", "X") };
+        let (doc, _) = apply(&doc, &s);
+        let c = cells(&doc);
+        assert_eq!((c[1][1].as_str(), c[2][1].as_str(), c[3][2].as_str()), ("Seoul", "X", "seoul"));
+    }
+
+    #[test]
+    fn regex_groups_and_quoting_of_new_values() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, b"id,v\n1,12-34\n2,5-6x\n3,none\n", true);
+        let s = Spec { regex: true, ..spec(r"(\d+)-(\d+)", "$2-$1") };
+        let (doc, _) = apply(&doc, &s);
+        assert_eq!(cells(&doc)[1..3], [vec!["1", "34-12"], vec!["2", "6-5x"]]);
+        // A value that gets a delimiter, quote or line break is quoted.
+        let (doc, _) = apply(&doc, &spec("34-12", "a,\"b\"\nc"));
+        assert_eq!(doc.full_record(1), b"1,\"a,\"\"b\"\"\nc\"");
+        assert_eq!(cells(&doc)[1][1], "a,\"b\"\nc");
+        // ${1}x is group 1 then x; $1x would be a group named "1x".
+        let s = Spec { regex: true, ..spec(r"^(\d)$", "${1}0") };
+        let (doc, _) = apply(&doc, &s);
+        assert_eq!(cells(&doc)[3][0], "30");
+    }
+
+    #[test]
+    fn a_file_read_without_quotes_skips_cells_it_cannot_hold() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, b"h,v\nab,x\nab,y\n", false);
+        let p = run(&doc, &spec("a", ","), usize::MAX);
+        assert_eq!((p.rows, p.unwritable), (0, 2));
+        let p = run(&doc, &spec("a", "-"), usize::MAX);
+        assert_eq!((p.rows, p.unwritable), (2, 0));
+    }
+
+    #[test]
+    fn cp949_file_and_unknown_characters() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, &text::encode(EUC_KR, "이름,도시\n홍길동,서울\n김,서울시\n"), true);
+        assert_eq!(doc.enc, EUC_KR);
+        let (doc, _) = apply(&doc, &spec("서울", "부산"));
+        assert_eq!(cells(&doc)[1..], [vec!["홍길동", "부산"], vec!["김", "부산시"]]);
+        assert_eq!(doc.full_record(1), &text::encode(EUC_KR, "홍길동,부산")[..]);
+        let err = Replacer::new(EUC_KR, &spec("부산", "\u{1F600}")).err().unwrap();
+        assert!(err.starts_with("the replacement does not exist in"));
+        assert_eq!(Replacer::new(EUC_KR, &spec("", "x")).err().unwrap(), "nothing to replace");
+    }
+
+    #[test]
+    fn search_filter_and_sort_see_the_new_values() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, b"k,v\na,zebra\nb,apple\nc,mango\n", true);
+        let (doc, _) = apply(&doc, &spec("zebra", "aardvark"));
+        let m = Matcher::new(doc.enc, "aardvark", false).unwrap();
+        assert_eq!(doc.find(&m, 0), Some(1));
+        assert_eq!(doc.find_back(&m, 0), Some(1));
+        let old = Matcher::new(doc.enc, "zebra", false).unwrap();
+        assert_eq!(doc.find(&old, 0), None);
+        let f = view::Filter { column: Some(1), op: view::Op::Contains, value: "aard".into(), match_case: false };
+        assert_eq!(view::filter(&doc, 1, &f, &AtomicU64::new(0), &|| false).unwrap(), vec![1]);
+        let sorted = view::sort(&doc, &[1, 2, 3], 1, false, &AtomicU64::new(0), &|| false).unwrap();
+        assert_eq!(sorted, vec![1, 2, 3]);
+        let sorted = view::sort(&doc, &[1, 2, 3], 1, true, &AtomicU64::new(0), &|| false).unwrap();
+        assert_eq!(sorted, vec![3, 2, 1]);
+    }
+
+    #[test]
+    fn find_sees_a_changed_row_before_a_later_file_match() {
+        // Row 1 now matches; row 3 matched in the file all along.
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, b"h\nold\nx\nneedle\n", true);
+        let (doc, _) = apply(&doc, &spec("old", "needle"));
+        let m = Matcher::new(doc.enc, "needle", false).unwrap();
+        assert_eq!(doc.find(&m, 0), Some(1));
+        assert_eq!(doc.find(&m, 2), Some(3));
+        assert_eq!(doc.find_back(&m, 3), Some(1));
+        assert_eq!(doc.find_back(&m, 0), Some(3));
+        // A row whose file bytes match but whose new value does not.
+        let (doc, _) = apply(&doc, &spec("needle", "pin"));
+        assert_eq!(doc.find(&m, 0), None);
+    }
+
+    #[test]
+    fn find_back_takes_the_last_of_changed_and_file_rows() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, b"h\nneedle\nold\nx\nold\nneedle\n", true);
+        let (doc, _) = apply(&doc, &spec("old", "needle"));
+        let m = Matcher::new(doc.enc, "needle", false).unwrap();
+        let back: Vec<_> = [6, 5, 4, 3, 2, 1].iter().map(|&r| doc.find_back(&m, r)).collect();
+        assert_eq!(back, [Some(5), Some(4), Some(2), Some(2), Some(1), Some(5)]);
+        let forward: Vec<_> = [0, 2, 3, 5].iter().map(|&r| doc.find(&m, r)).collect();
+        assert_eq!(forward, [Some(1), Some(2), Some(4), Some(5)]);
+    }
+
+    #[test]
+    fn sort_orders_changed_values_sharing_a_long_prefix() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, b"v\nc\nb\na\nSeoul Metro 0\n", true);
+        let s = Spec { regex: true, ..spec("^([abc])$", "Seoul Metro $1") };
+        let (doc, _) = apply(&doc, &s);
+        let rows: Vec<u32> = (1..5).collect();
+        let sorted = view::sort(&doc, &rows, 0, false, &AtomicU64::new(0), &|| false).unwrap();
+        assert_eq!(sorted, vec![4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn undo_brings_back_each_step() {
+        let mut tmp = Temp(Vec::new());
+        let doc0 = open(&mut tmp, PEOPLE.as_bytes(), true);
+        let (doc1, step1) = apply(&doc0, &spec("seoul", "Busan"));
+        let (doc2, step2) = apply(&doc1, &spec("busan", "Daegu"));
+        assert_eq!(cells(&doc2)[1][1], "Daegu");
+        let doc = doc2.with_edits(undo(doc2.edits(), step2, 10));
+        assert_eq!(cells(&doc), cells(&doc1));
+        let doc = doc.with_edits(undo(doc.edits(), step1, 11));
+        assert_eq!(cells(&doc), cells(&doc0));
+        assert!(doc.edits().rows.is_empty());
+        assert_eq!(doc.edits().bytes, 0);
+    }
+
+    #[test]
+    fn too_big_keeps_counting_but_no_rows() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, b"h\na\na\na\n", true);
+        let p = run(&doc, &spec("a", "b"), 2 * doc::entry_bytes(b"b"));
+        assert_eq!((p.rows, p.too_big, p.changes.len()), (3, true, 0));
+    }
+
+    #[test]
+    fn rows_too_long_are_left_alone() {
+        let mut tmp = Temp(Vec::new());
+        let long = format!("h\nx{}\nx\n", "y".repeat(MAX_RECORD_BYTES));
+        let doc = open(&mut tmp, long.as_bytes(), true);
+        let p = run(&doc, &spec("x", "z"), usize::MAX);
+        assert_eq!((p.rows, p.long_rows), (1, 1));
+    }
+
+    #[test]
+    fn saving_writes_the_changes_and_can_replace_on_the_way() {
+        let mut tmp = Temp(Vec::new());
+        let doc = open(&mut tmp, b"name,city\r\nkim,Seoul\r\nlee,Busan\r\n", true);
+        let (doc, _) = apply(&doc, &spec("seoul", "Daegu"));
+        let out = path(&mut tmp);
+        let save = |doc: &Document, replace: Option<(&Replacer, Option<usize>)>| {
+            let o = save::Options { delimiter: ",", target: save::Target::Utf8, allow_lossy: false, replace };
+            save::save(doc, &out, doc.row_count(), |i| i, &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+            std::fs::read_to_string(&out).unwrap()
+        };
+        assert_eq!(save(&doc, None), "name,city\r\nkim,Daegu\r\nlee,Busan\r\n");
+        let r = Replacer::new(doc.enc, &spec("a", "4")).unwrap();
+        assert_eq!(save(&doc, Some((&r, Some(0)))), "name,city\r\nkim,D4egu\r\nlee,Bus4n\r\n");
+        // Another delimiter: changed rows are split and quoted like the rest.
+        let o = save::Options { delimiter: "\t", target: save::Target::Utf8, allow_lossy: false, replace: None };
+        let (doc, _) = apply(&doc, &spec("Daegu", "a\tb"));
+        save::save(&doc, &out, doc.row_count(), |i| i, &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "name\tcity\r\nkim\t\"a\tb\"\r\nlee\tBusan\r\n");
+    }
+}

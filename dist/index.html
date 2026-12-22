@@ -10,6 +10,8 @@
   <header class="toolbar">
     <button id="btn-open" data-t="open" data-t-title="open.tip"></button>
     <button id="btn-save" data-t="saveAs" data-t-title="saveAs.tip"></button>
+    <button id="btn-replace" data-t="replace" data-t-title="replace.tip"></button>
+    <button id="btn-undo" data-t="undo" data-t-title="undo.tip"></button>
     <label class="check"><input type="checkbox" id="opt-header" checked /> <span data-t="header"></span></label>
     <label class="check"><input type="checkbox" id="opt-quote" checked /> <span data-t="quote"></span></label>
     <label class="check"><span data-t="delimiter"></span>
@@ -86,10 +88,42 @@
       <input type="checkbox" id="save-view" /> <span data-t="saveView"></span> (<span id="save-view-count"></span>)
     </label>
     <p id="save-cols" class="save-hint" data-t="saveCols"></p>
+    <p id="save-replace" class="save-hint" hidden></p>
     <p id="save-note" class="save-note" role="status"></p>
     <div class="save-buttons">
       <button id="save-cancel" data-t="cancel"></button>
       <button id="save-ok"></button>
+    </div>
+  </dialog>
+  <dialog id="replace-dialog" class="save-dialog" aria-labelledby="replace-title">
+    <h2 id="replace-title" data-t="replace"></h2>
+    <label><span data-t="replaceFind"></span>
+      <input id="r-find" type="text" spellcheck="false" />
+    </label>
+    <label data-t-title="replaceWith.tip"><span data-t="replaceWith"></span>
+      <input id="r-with" type="text" spellcheck="false" />
+    </label>
+    <label><span data-t="replaceCol"></span>
+      <select id="r-col"></select>
+    </label>
+    <div class="r-checks">
+      <label class="check"><input type="checkbox" id="r-case" /> <span data-t="matchCase"></span></label>
+      <label class="check" data-t-title="searchRegex.tip"><input type="checkbox" id="r-regex" /> <span data-t="op.regex"></span></label>
+    </div>
+    <label class="check" id="r-view-row">
+      <input type="checkbox" id="r-view" /> <span data-t="replaceView"></span> (<span id="r-view-count"></span>)
+    </label>
+    <p id="r-note" class="save-note" role="status"></p>
+    <div class="save-buttons">
+      <button id="r-cancel" data-t="cancel"></button>
+      <button id="r-ok"></button>
+    </div>
+  </dialog>
+  <dialog id="discard-dialog" class="save-dialog" aria-labelledby="discard-text">
+    <p id="discard-text" class="discard-text"></p>
+    <div class="save-buttons">
+      <button id="discard-cancel" data-t="cancel"></button>
+      <button id="discard-ok" class="danger" data-t="discard"></button>
     </div>
   </dialog>
   <script src="i18n.js"></script>
@@ -97,5 +131,6 @@
   <script src="menu.js"></script>
   <script src="main.js"></script>
   <script src="save.js"></script>
+  <script src="replace.js"></script>
 </body>
 </html>
