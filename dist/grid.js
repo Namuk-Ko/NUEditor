@@ -146,7 +146,19 @@ function textPattern(value, matchCase) {
   return new RegExp(value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&"), matchCase ? "gu" : "giu");
 }
 
-const searchPattern = () => textPattern($("search").value, $("search-case").checked);
+// The same for a regular expression. The backend uses Rust regex; JS reads
+// most of it the same way. Where it cannot, null: no mark beats a wrong one,
+// as JS without the u flag would read e.g. \pL as the letters "pL".
+function regexPattern(value, matchCase) {
+  if (!value) return null;
+  let src = value;
+  let flags = matchCase ? "gu" : "giu";
+  if (src.startsWith("(?i)")) { src = src.slice(4); flags = "giu"; }
+  try { return new RegExp(src, flags); } catch { return null; }
+}
+
+const searchPattern = () =>
+  ($("search-regex").checked ? regexPattern : textPattern)($("search").value, $("search-case").checked);
 
 // [start, end, class] for every match of `re` in `text`.
 function occurrences(text, re, cls) {
