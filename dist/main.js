@@ -59,6 +59,7 @@ function blankTab() {
     msg: "",
     msgError: false,
     progress: 0,
+    edits: { undo: 0, dirty: false }, // replaces that can be undone; unsaved changes
   };
 }
 
@@ -112,7 +113,8 @@ function paintChrome() {
 function paintButtons() {
   const ready = state.totalRows > 0;
   for (const id of ["btn-find", "btn-prev"]) $(id).disabled = !ready;
-  for (const id of ["btn-save", "btn-apply", "btn-clear"]) $(id).disabled = !ready || state.applying;
+  for (const id of ["btn-save", "btn-apply", "btn-clear", "btn-replace"]) $(id).disabled = !ready || state.applying;
+  $("btn-undo").disabled = !ready || state.applying || state.edits.undo === 0;
   $("opt-header").disabled = state.applying;
 }
 
@@ -151,10 +153,10 @@ function renderTabs() {
   tabs.forEach((t) => {
     const el = document.createElement("div");
     el.className = t === state ? "tab active" : "tab";
-    el.title = tr("tab.tip", { path: t.path });
+    el.title = tr("tab.tip", { path: t.path }) + (t.edits.dirty ? `\n${tr("unsaved.tip")}` : "");
     const name = document.createElement("span");
     name.className = "name";
-    name.textContent = baseName(t.path);
+    name.textContent = baseName(t.path) + (t.edits.dirty ? " *" : "");
     const close = document.createElement("button");
     close.className = "close";
     close.textContent = "×";
@@ -188,7 +190,8 @@ function activate(t) {
   render();
 }
 
-function closeTab(t) {
+async function closeTab(t) {
+  if (!(await mayDiscard(t, "discardClose", { name: baseName(t.path) })) || t.closed) return;
   t.closed = true;
   t.gen = next();
   t.viewGen = next();
@@ -227,6 +230,7 @@ async function openPath(path, t = null) {
   clearSelection(t);
   // Kept until a file opens, as reopening twice in a row clears it only once.
   t.dropped ||= t.applied !== null || t.sort !== null;
+  t.edits = { undo: 0, dirty: false }; // the backend starts the file afresh
   Object.assign(t, {
     path, totalRows: 0, widths: [], order: [], hidden: new Set(), frozenThrough: -1, frozenRows: 0,
     anchor: null,
@@ -562,6 +566,10 @@ const ERRORS = [
   [/^the file is open/, "err.fileOpen"],
   [/^cannot (create|write|replace) file: (.*)/s, "err.save", 2],
   [/^cancelled/, "err.cancelled"],
+  [/^nothing to replace/, "err.nothingToReplace"],
+  [/^the replacement does not exist in/, "err.replacementEncoding"],
+  [/^count the changes again/, "err.countAgain"],
+  [/^nothing to undo/, "err.nothingToUndo"],
 ];
 
 function errorText(e) {
@@ -731,9 +739,14 @@ $("opt-header").addEventListener("change", () => {
   paintStatus();
   if (state.view) applyView("header"); else render();
 });
-$("opt-quote").addEventListener("change", () => {
-  state.quoteAware = $("opt-quote").checked;
-  if (state.path) openPath(state.path, state);
+$("opt-quote").addEventListener("change", async () => {
+  const t = state;
+  if (!(await mayDiscard(t, "discardReopen"))) {
+    if (t === state) $("opt-quote").checked = t.quoteAware;
+    return;
+  }
+  t.quoteAware = $("opt-quote").checked;
+  if (t.path) openPath(t.path, t);
 });
 
 // Asks about the delimiter when the rows do not split evenly with it.
@@ -760,12 +773,17 @@ $("notice-no").addEventListener("click", () => {
   paintNotice();
 });
 
-function setDelimiter(delim, text) {
-  state.noticeOff = false;
-  state.delim = delim;
-  state.delimText = text;
-  state.filter.col = ""; // the columns change, so the old number means another one
-  if (state.path) openPath(state.path, state);
+async function setDelimiter(delim, text) {
+  const t = state;
+  if (!(await mayDiscard(t, "discardReopen"))) {
+    if (t === state) paintDelimiter();
+    return;
+  }
+  t.noticeOff = false;
+  t.delim = delim;
+  t.delimText = text;
+  t.filter.col = ""; // the columns change, so the old number means another one
+  if (t.path) openPath(t.path, t);
 }
 
 // Shows the delimiter in use, dropping one that was typed but not confirmed.
@@ -798,7 +816,8 @@ window.addEventListener("resize", scheduleRender);
 const typing = () => document.activeElement.matches("input:not([type=checkbox]), select, textarea");
 
 window.addEventListener("keydown", (e) => {
-  if ($("save-dialog").open) return; // the dialog handles its own keys
+  // A dialog handles its own keys.
+  if (["save-dialog", "replace-dialog", "discard-dialog"].some((id) => $(id).open)) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   // Escape closes what is open or stops what is running.
@@ -810,6 +829,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (mod && key === "o") { e.preventDefault(); pickAndOpen(); }
   else if (mod && key === "s") { e.preventDefault(); openSaveDialog(); }
+  else if (mod && key === "h") { e.preventDefault(); openReplaceDialog(); }
   else if (mod && key === "f") { e.preventDefault(); $("search").select(); }
   else if (mod && key === "g") { e.preventDefault(); $("goto").select(); }
   else if (mod && key === "l") { e.preventDefault(); $("filter").select(); }
@@ -821,6 +841,7 @@ window.addEventListener("keydown", (e) => {
   }
   else if (e.key === "F3") { e.preventDefault(); findNext(e.shiftKey); }
   else if (typing()) { /* leave keys to the focused field */ }
+  else if (mod && key === "z") { e.preventDefault(); undoReplace(); }
   // Ctrl+C copies the selected cell unless the user selected text to copy.
   else if (mod && key === "c" && state.selected >= 0 && window.getSelection().isCollapsed) {
     e.preventDefault();
@@ -831,8 +852,8 @@ window.addEventListener("keydown", (e) => {
 });
 
 listen("tauri://drag-drop", (e) => {
-  // Opening switches tabs, and the save dialog is about the current one.
-  if ($("save-dialog").open) return;
+  // Opening switches tabs, and a dialog is about the current one.
+  if (["save-dialog", "replace-dialog", "discard-dialog"].some((id) => $(id).open)) return;
   const paths = (e.payload && e.payload.paths) || [];
   for (const p of paths) openPath(p);
 });

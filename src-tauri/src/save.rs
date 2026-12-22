@@ -3,6 +3,7 @@
 
 use crate::doc::Document;
 use crate::parse::{self, Delim};
+use crate::replace::Replacer;
 use encoding_rs::{Encoding, EUC_KR, UTF_8};
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -35,6 +36,8 @@ pub struct Options<'a> {
     /// Write substitutes for characters that cannot be converted. Without it
     /// nothing is saved when there are any.
     pub allow_lossy: bool,
+    /// Replace while writing, in every row but the file row given (a header).
+    pub replace: Option<(&'a Replacer, Option<usize>)>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -66,13 +69,18 @@ struct Converter<'a> {
     to: &'static Encoding,
     substitute: u8,
     eol: &'static [u8],
+    replace: Option<(&'a Replacer, Option<usize>)>,
 }
 
 impl Converter<'_> {
     /// Appends row `i`; returns false if a character had to be substituted.
     /// `last` is true for the row that ends the new file.
     fn write_row(&self, i: usize, last: bool, out: &mut Vec<u8>) -> bool {
-        let rec = self.doc.full_record(i);
+        let replaced = match self.replace {
+            Some((r, head)) if head != Some(i) => r.rewrite(self.doc, self.doc.full_record(i)),
+            _ => None,
+        };
+        let rec = replaced.as_ref().map_or_else(|| self.doc.full_record(i), |c| &c.rec[..]);
         let mut joined = Vec::new();
         // A record with an unclosed quote is last in the file, but sorting can
         // move it up, where a plain copy would swallow the rows after it.
@@ -197,6 +205,7 @@ where
         to,
         substitute: *b"?_#*-.".iter().find(|&&b| !options.delimiter.contains(b as char)).unwrap_or(&b'?'),
         eol: if doc.uses_crlf() { b"\r\n" } else { b"\n" },
+        replace: options.replace,
     };
 
     // A short name of its own, since `path` may already be as long as allowed.
@@ -212,9 +221,12 @@ where
     }
 
     let mut outcome = Outcome { rows: rows as u64, ..Outcome::default() };
+    // A replace can make rows longer than measured here, so smaller batches
+    // keep the memory in bounds for all but extreme replacements.
+    let shrink = if options.replace.is_some() { 16 } else { 1 };
     let mut next = 0;
     while next < rows {
-        let ranges = batch(next, rows, |i| doc.record_len(row_at(i)));
+        let ranges = batch(next, rows, |i| doc.record_len(row_at(i)) * shrink);
         next = ranges.last().map_or(rows, |r| r.end);
         if ranges.iter().any(|r| doc.record_len(row_at(r.start)) > MAX_RECORD) {
             return Err("a row is too long".into());
@@ -288,7 +300,7 @@ mod tests {
             std::fs::read(self.0.join("out")).unwrap()
         }
         fn save(&self, doc: &Document, delimiter: &str, target: Target, allow_lossy: bool) -> Result<Outcome, String> {
-            let o = Options { delimiter, target, allow_lossy };
+            let o = Options { delimiter, target, allow_lossy, replace: None };
             save(doc, &self.0.join("out"), doc.row_count(), |i| i, &o, &AtomicU64::new(0), &AtomicBool::new(false))
         }
         fn files(&self) -> usize {
@@ -365,7 +377,7 @@ mod tests {
     fn saves_rows_in_view_order_and_cancels_cleanly() {
         let d = Dir::new();
         let doc = d.source(b"h\n1\n2\n3\n", true);
-        let o = Options { delimiter: ",", target: Target::Utf8Bom, allow_lossy: false };
+        let o = Options { delimiter: ",", target: Target::Utf8Bom, allow_lossy: false, replace: None };
         let rows = [0usize, 3, 1];
         let out = d.0.join("out");
         save(&doc, &out, 3, |i| rows[i], &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
@@ -378,7 +390,7 @@ mod tests {
     fn unclosed_quote_moved_up_does_not_swallow_rows() {
         let d = Dir::new();
         let doc = d.source(b"id,v\n1,z\n2,y\n3,5\" a\n", true);
-        let o = Options { delimiter: ",", target: Target::Utf8, allow_lossy: false };
+        let o = Options { delimiter: ",", target: Target::Utf8, allow_lossy: false, replace: None };
         let rows = [0usize, 3, 2, 1];
         save(&doc, &d.0.join("out"), 4, |i| rows[i], &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
         let back = d.open("out", true);

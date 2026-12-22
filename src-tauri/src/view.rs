@@ -232,13 +232,16 @@ struct Key {
     prefix: u64,
     a: u64,
     /// Raw length of a text cell, with `QUOTED` set if it starts with a
-    /// quote; `NUM` or `EMPTY` otherwise.
+    /// quote and `EDITED` if it is not in the map; `NUM` or `EMPTY` otherwise.
     len: u32,
     row: u32,
 }
 
-/// Raw cells are cut at 1 MiB, so this bit is never part of a length.
+/// Raw cells are cut at 1 MiB, so these bits are never part of a length.
 const QUOTED: u32 = 1 << 30;
+/// The row was changed: `a` points into a copy of the changed cells, as the
+/// row is not in the map.
+const EDITED: u32 = 1 << 29;
 
 fn prefix(value: &[u8]) -> u64 {
     let mut b = [0u8; 8];
@@ -263,6 +266,15 @@ pub fn sort(
     let data = doc.data();
     let base = data.as_ptr() as usize;
     let qa = doc.quote_aware;
+    // Changed rows live outside the map, so their cells are copied once.
+    let mut edited_cells = Vec::new();
+    let mut edited = std::collections::HashMap::new();
+    for &r in doc.edits().rows.keys() {
+        if let Ok(r) = u32::try_from(r) {
+            edited.insert(r, edited_cells.len() as u64);
+            edited_cells.extend_from_slice(doc.cell_raw(r as usize, col).unwrap_or(b""));
+        }
+    }
     let key = |r: u32| {
         let raw = doc.cell_raw(r as usize, col).unwrap_or(b"");
         let value = parse::cell_value(raw, qa);
@@ -271,10 +283,13 @@ pub fn sort(
         } else if let Some(v) = parse_num(&value) {
             Key { prefix: 0, a: v.to_bits(), len: NUM, row: r }
         } else {
+            let copy = edited.get(&r);
             Key {
                 prefix: prefix(&value),
-                a: (raw.as_ptr() as usize - base) as u64,
-                len: raw.len() as u32 | if raw.first() == Some(&b'"') { QUOTED } else { 0 },
+                a: copy.copied().unwrap_or((raw.as_ptr() as usize).wrapping_sub(base) as u64),
+                len: raw.len() as u32
+                    | if raw.first() == Some(&b'"') { QUOTED } else { 0 }
+                    | if copy.is_some() { EDITED } else { 0 },
                 row: r,
             }
         }
@@ -291,7 +306,8 @@ pub fn sort(
         return Err("cancelled".into());
     }
     let text = |k: &Key| {
-        let raw = &data[k.a as usize..k.a as usize + (k.len & !QUOTED) as usize];
+        let (a, len) = (k.a as usize, (k.len & !(QUOTED | EDITED)) as usize);
+        let raw = if k.len & EDITED != 0 { &edited_cells[a..a + len] } else { &data[a..a + len] };
         parse::cell_value(raw, qa)
     };
     let rank = |k: &Key| match k.len {
@@ -318,7 +334,8 @@ pub fn sort(
             // An unquoted raw cell is its value, so one of at most 8 bytes sits
             // wholly in its prefix; length then settles trailing NUL bytes.
             x.prefix.cmp(&y.prefix).then_with(|| {
-                // A quoted length has bit 30 set, so it never passes this test.
+                // A quoted or edited length has a high bit set, so it never
+                // passes this test.
                 if x.len <= 8 && y.len <= 8 {
                     x.len.cmp(&y.len)
                 } else {

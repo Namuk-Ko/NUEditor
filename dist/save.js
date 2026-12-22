@@ -5,28 +5,37 @@ const saveDialog = $("save-dialog");
 let target = null; // the tab the dialog was opened for
 let saving = null; // the tab being written
 let lossy = null;  // request waiting for the user to accept substitute characters
+let replacing = null; // { spec, view } to replace while saving, from the replace dialog
 
 const saveNote = (text, isError = false) => {
   $("save-note").textContent = text;
   $("save-note").classList.toggle("error", isError);
 };
 
-function openSaveDialog() {
+function openSaveDialog(replace = null) {
   if (saveDialog.open || state.id === null || state.totalRows === 0) return;
   if (state.applying) { setMessage(tr("saveWhileApplying"), true); return; }
   const t = (target = state);
+  replacing = replace;
   const known = [...$("save-delim").options].some((o) => o.value === t.delimUsed);
   $("save-delim").value = known ? t.delimUsed : "custom";
   $("save-custom").value = known ? "" : escapeDelimiter(t.delimUsed);
   $("save-custom").hidden = known;
   $("save-enc").value = t.enc === "EUC-KR" ? "cp949" : t.bom ? "utf8bom" : "utf8";
   $("save-view-row").hidden = t.view === null;
-  $("save-view").checked = t.view !== null;
+  // Replacing while saving covers the rows that were counted.
+  $("save-view").checked = replacing ? replacing.view : t.view !== null;
+  $("save-replace").hidden = !replacing;
+  if (replacing) {
+    const short = (s) => (s.length > 40 ? `${s.slice(0, 40)}...` : s);
+    $("save-replace").textContent = tr("saveReplacing", { find: short(replacing.spec.find), with: short(replacing.spec.with) });
+  }
   if (t.view) $("save-view-count").textContent = rowsText(t.view.count);
   const moved = t.order.some((c, i) => c !== i);
   $("save-cols").hidden = t.hidden.size === 0 && !moved;
   saveNote("");
   askLoss(null);
+  lockSave(false);
   saveDialog.showModal();
 }
 
@@ -38,6 +47,7 @@ function savedName(path, delim) {
 
 function lockSave(locked) {
   for (const el of saveDialog.querySelectorAll("select, input, #save-ok")) el.disabled = locked;
+  if (replacing) $("save-view").disabled = true;
 }
 
 function askLoss(request) {
@@ -56,7 +66,10 @@ async function newRequest(t) {
   const dir = t.path.slice(0, t.path.length - baseName(t.path).length);
   const path = await invoke("pick_save_path", { dir, name: savedName(t.path, delimiter), allFiles: tr("allFiles") });
   const view = t.view !== null && $("save-view").checked;
-  return path && { path, delimiter, encoding: $("save-enc").value, view, header: t.headerOn, allowLossy: false };
+  return path && {
+    path, delimiter, encoding: $("save-enc").value, view, header: t.headerOn, allowLossy: false,
+    replace: replacing && replacing.spec,
+  };
 }
 
 async function runSave() {
@@ -79,6 +92,8 @@ async function runSave() {
       name: baseName(request.path), rows: rowsText(info.rows - offset(t)), secs: (info.ms / 1000).toFixed(2), where: lost,
     };
     setMessage(tr(info.lossy_rows > 0 ? "savedLossy" : "saved", done), false, t);
+    t.edits.dirty = info.dirty;
+    renderTabs();
     saveDialog.close();
   } catch (e) {
     const cancelled = String(e) === "cancelled";
@@ -120,7 +135,8 @@ function closeSaveDialog() {
   else if (!$("save-ok").disabled) saveDialog.close(); // else the file picker is open
 }
 
-$("btn-save").addEventListener("click", openSaveDialog);
+$("btn-save").addEventListener("click", () => openSaveDialog());
+saveDialog.addEventListener("close", () => { replacing = null; });
 $("save-ok").addEventListener("click", runSave);
 onEnter("save-custom", runSave);
 $("save-cancel").addEventListener("click", closeSaveDialog);

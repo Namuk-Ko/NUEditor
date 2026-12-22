@@ -1,0 +1,202 @@
+// "Replace" dialog: counts what would change, then changes it. Changed rows
+// stay in the backend; the original file is untouched and saving writes a new
+// one. Also undo and the question before unsaved changes are discarded. Uses
+// state, invoke and helpers from main.js and save.js.
+
+const replaceDialog = $("replace-dialog");
+let rTarget = null;  // the tab the dialog was opened for
+let rCounted = null; // { spec, view, header, info } once counted
+let rBusy = false;
+let undoing = false; // one undo at a time, as each takes the step before
+
+const rNote = (text, isError = false) => {
+  $("r-note").textContent = text;
+  $("r-note").classList.toggle("error", isError);
+};
+
+function openReplaceDialog() {
+  if (replaceDialog.open || saveDialog.open || state.id === null || state.totalRows === 0) return;
+  if (state.applying) { setMessage(tr("replaceWhileApplying"), true); return; }
+  const t = (rTarget = state);
+  // Starts from the search box, as replacing usually follows a search.
+  if ($("search").value) $("r-find").value = $("search").value;
+  $("r-case").checked = $("search-case").checked;
+  $("r-regex").checked = $("search-regex").checked;
+  const col = $("r-col").value;
+  const options = [new Option(tr("allColumns"), "")];
+  for (let c = 0; c < t.widths.length; c++) options.push(new Option(columnLabel(c, t), String(c)));
+  $("r-col").replaceChildren(...options);
+  $("r-col").value = col;
+  if ($("r-col").value !== col) $("r-col").value = "";
+  $("r-view-row").hidden = t.view === null;
+  $("r-view").checked = t.view !== null;
+  if (t.view) $("r-view-count").textContent = rowsText(t.view.count);
+  resetCount();
+  replaceDialog.showModal();
+  ($("r-find").value ? $("r-with") : $("r-find")).focus();
+}
+
+function readSpec() {
+  const col = $("r-col").value;
+  return {
+    find: $("r-find").value, with: $("r-with").value, regex: $("r-regex").checked,
+    matchCase: $("r-case").checked, column: col === "" ? null : Number(col),
+  };
+}
+
+// Any change to the fields makes the count obsolete.
+function resetCount(note = "", isError = false) {
+  rCounted = null;
+  $("r-ok").textContent = tr("countChanges");
+  rNote(note, isError);
+}
+
+function lockReplace(locked) {
+  rBusy = locked;
+  for (const el of replaceDialog.querySelectorAll("select, input, #r-ok")) el.disabled = locked;
+}
+
+async function countChanges() {
+  const t = rTarget;
+  const spec = readSpec();
+  const view = t.view !== null && $("r-view").checked;
+  const header = t.headerOn;
+  lockReplace(true);
+  rNote(tr("counting", { pct: 0 }));
+  const timer = setInterval(async () => {
+    const p = await invoke("view_progress", { tab: t.id }).catch(() => null);
+    if (rBusy && p && p.phase === "replace") {
+      rNote(tr("counting", { pct: Math.floor((100 * p.done) / Math.max(1, p.total)) }));
+    }
+  }, 150);
+  try {
+    const info = await invoke("replace_preview", { tab: t.id, spec, view, header });
+    describeCount(info);
+    if (info.too_big || info.rows > 0) rCounted = { spec, view, header, info };
+  } catch (e) {
+    const cancelled = String(e) === "cancelled";
+    resetCount(cancelled ? tr("replaceCancelled") : errorText(e), !cancelled);
+  } finally {
+    clearInterval(timer);
+    lockReplace(false);
+  }
+}
+
+function describeCount(info) {
+  if (info.too_big) {
+    rNote(tr("replaceTooBig"));
+    $("r-ok").textContent = tr("replaceToFile");
+    return;
+  }
+  const parts = [info.rows > 0 ? tr("replacePreview", { rows: rowsText(info.rows), hits: info.hits }) : tr("replaceNone")];
+  if (info.unwritable > 0) parts.push(tr("replaceUnwritable", { n: info.unwritable }));
+  if (info.long_rows > 0) parts.push(tr("replaceLong", { n: info.long_rows }));
+  rNote(parts.join(". "));
+  if (info.rows > 0) $("r-ok").textContent = tr("replaceN", { n: info.hits });
+}
+
+async function replaceCounted() {
+  const t = rTarget;
+  const { spec, view, header, info } = rCounted;
+  const started = performance.now();
+  const gen = t.gen;
+  lockReplace(true);
+  try {
+    const r = await invoke("replace", { tab: t.id, spec, view, header });
+    lockReplace(false);
+    replaceDialog.close();
+    if (gen !== t.gen) return; // reopened or closed meanwhile
+    t.edits = { undo: r.undo, dirty: r.dirty };
+    const secs = ((info.ms + performance.now() - started) / 1000).toFixed(2);
+    afterEdit(t, tr("replaced", { rows: rowsText(info.rows), hits: info.hits, secs }));
+  } catch (e) {
+    lockReplace(false);
+    resetCount(errorText(e), true);
+  }
+}
+
+async function replaceOk() {
+  if (rBusy) return;
+  if (rCounted && rCounted.info.too_big) {
+    const { spec, view } = rCounted;
+    replaceDialog.close();
+    openSaveDialog({ spec, view });
+  } else if (rCounted) {
+    await replaceCounted();
+  } else {
+    await countChanges();
+  }
+}
+
+// The rows on screen and the selected one may have changed.
+function afterEdit(t, message) {
+  resetCache(t);
+  clearSelection(t);
+  setMessage(message, false, t);
+  renderTabs();
+  if (t === state) { paintButtons(); render(); }
+}
+
+async function undoReplace() {
+  const t = state;
+  if (t.id === null || t.edits.undo === 0 || t.applying || rBusy || undoing) return;
+  const gen = t.gen;
+  undoing = true;
+  try {
+    const r = await invoke("undo", { tab: t.id });
+    if (gen !== t.gen) return;
+    t.edits = { undo: r.undo, dirty: r.dirty };
+    afterEdit(t, tr("undone", { rows: rowsText(r.rows) }));
+  } catch (e) {
+    if (gen === t.gen) setMessage(errorText(e), true, t);
+  } finally {
+    undoing = false;
+  }
+}
+
+function closeReplaceDialog() {
+  if (rBusy) invoke("cancel_view", { tab: rTarget.id }).catch(() => {});
+  else replaceDialog.close();
+}
+
+$("btn-replace").addEventListener("click", openReplaceDialog);
+$("btn-undo").addEventListener("click", undoReplace);
+$("r-ok").addEventListener("click", replaceOk);
+$("r-cancel").addEventListener("click", closeReplaceDialog);
+onEnter("r-find", replaceOk);
+onEnter("r-with", replaceOk);
+// Escape while counting stops the count and keeps the dialog for the message.
+replaceDialog.addEventListener("cancel", (e) => { e.preventDefault(); closeReplaceDialog(); });
+for (const type of ["input", "change"]) {
+  replaceDialog.addEventListener(type, () => { if (rCounted && !rBusy) resetCount(); });
+}
+// The changes a count keeps can take much memory; a closed dialog needs none.
+replaceDialog.addEventListener("close", () => {
+  if (rTarget && rTarget.id !== null) invoke("drop_count", { tab: rTarget.id }).catch(() => {});
+});
+
+// ---------- unsaved changes ----------
+
+// Asks before changes that no saved file has are thrown away.
+function confirmDiscard(text) {
+  const d = $("discard-dialog");
+  if (d.open) return Promise.resolve(false);
+  $("discard-text").textContent = text;
+  d.returnValue = "";
+  d.showModal();
+  $("discard-cancel").focus();
+  return new Promise((resolve) => {
+    d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true });
+  });
+}
+
+$("discard-ok").addEventListener("click", () => $("discard-dialog").close("ok"));
+$("discard-cancel").addEventListener("click", () => $("discard-dialog").close(""));
+
+// True if tab `t` may lose its changes, asking first if it has any.
+const mayDiscard = async (t, key, params = {}) => !t.edits.dirty || confirmDiscard(tr(key, params));
+
+// Closing the window with unsaved changes comes here instead.
+listen("close-requested", async () => {
+  if (await confirmDiscard(tr("discardQuit"))) invoke("quit");
+});

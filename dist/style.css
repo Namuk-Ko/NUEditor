@@ -43,7 +43,7 @@ body {
 
 .toolbar .spacer { flex: 1; }
 
-button, select, input[type="search"], input[type="number"], #delim-custom, #save-custom {
+button, select, input[type="search"], input[type="number"], #delim-custom, #save-custom, #r-find, #r-with {
   font: inherit;
   color: var(--text);
   background: var(--surface-2);
@@ -362,8 +362,13 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .save-dialog label:not(.check) { display: block; margin-top: 12px; color: var(--text-muted); }
 .save-dialog select, #save-custom { display: block; width: 100%; margin-top: 4px; }
 #save-view-row { margin-top: 16px; }
-.save-hint { margin: 14px 0 0; color: var(--text-muted); }
-.save-note { min-height: 20px; margin: 14px 0; color: var(--text-muted); }
+.save-hint { margin: 14px 0 0; color: var(--text-muted); overflow-wrap: anywhere; }
+.save-note { min-height: 20px; margin: 14px 0; color: var(--text-muted); overflow-wrap: anywhere; }
 .save-note.error { color: var(--danger); }
 .save-buttons { display: flex; justify-content: flex-end; gap: 8px; }
-#save-ok { border-color: var(--accent); }
+#save-ok, #r-ok { border-color: var(--accent); }
+.save-dialog input[type="text"] { display: block; width: 100%; margin-top: 4px; box-sizing: border-box; }
+.r-checks { display: flex; gap: 16px; margin-top: 14px; }
+#r-view-row { display: block; margin-top: 10px; }
+.discard-text { margin: 0 0 18px; line-height: 1.6; }
+#discard-ok { border-color: var(--danger); color: var(--danger); }

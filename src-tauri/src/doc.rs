@@ -1,5 +1,6 @@
 //! An opened file: memory map plus record index. Row reads and searches go
 //! straight to the mapped bytes, so memory use tracks the index, not the file.
+//! Rows changed by a replace are kept in memory and read from there instead.
 
 use crate::delimiter::{self, Verdict};
 use crate::matcher::Matcher;
@@ -7,12 +8,14 @@ use crate::{index, parse, text};
 use encoding_rs::Encoding;
 use memmap2::Mmap;
 use rayon::prelude::*;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::Arc;
 
 /// Records longer than this are cut before parsing, so a broken quote that
 /// swallows the rest of the file cannot stall the UI.
-const MAX_RECORD_BYTES: usize = 1 << 20;
+pub(crate) const MAX_RECORD_BYTES: usize = 1 << 20;
 /// Longest row that can be copied.
 const MAX_COPY_BYTES: usize = 64 << 20;
 const SEARCH_WINDOW: usize = 16 * 1024 * 1024;
@@ -23,9 +26,33 @@ const BACK_WINDOW: usize = 1024 * 1024;
 /// produce a multi-megabyte response.
 const ROW_CHAR_BUDGET: usize = 32_000;
 
-pub struct Document {
+/// What never changes once a file is indexed, shared by every version of a
+/// document.
+struct Base {
     mmap: Option<Mmap>,
     starts: Vec<u64>,
+}
+
+/// Changed rows: file row to the new record, in the file's encoding and
+/// without a line end. A new version is made for every change, so readers of
+/// an older one are never disturbed.
+#[derive(Clone, Default)]
+pub(crate) struct Edits {
+    pub rows: BTreeMap<usize, Arc<[u8]>>,
+    /// Memory the rows take, as counted by `entry_bytes`.
+    pub bytes: usize,
+    /// Different for every version that has changes.
+    pub version: u64,
+}
+
+/// Memory one changed row takes: its bytes and its place in the map.
+pub(crate) fn entry_bytes(rec: &[u8]) -> usize {
+    rec.len() + 64
+}
+
+pub struct Document {
+    base: Arc<Base>,
+    edits: Arc<Edits>,
     delim: parse::Delim,
     pub quote_aware: bool,
     pub enc: &'static Encoding,
@@ -75,7 +102,28 @@ impl Document {
             })
             .unwrap_or(b',');
         let delim = parse::Delim::new(&[delim], enc == encoding_rs::EUC_KR);
-        Ok(Self { mmap, starts, delim, quote_aware, enc, suspect_quotes })
+        let base = Arc::new(Base { mmap, starts });
+        Ok(Self { base, edits: Arc::default(), delim, quote_aware, enc, suspect_quotes })
+    }
+
+    /// The same file with other changed rows.
+    pub(crate) fn with_edits(&self, edits: Edits) -> Self {
+        Self {
+            base: self.base.clone(),
+            edits: Arc::new(edits),
+            delim: self.delim.clone(),
+            quote_aware: self.quote_aware,
+            enc: self.enc,
+            suspect_quotes: self.suspect_quotes,
+        }
+    }
+
+    pub(crate) fn edits(&self) -> &Edits {
+        &self.edits
+    }
+
+    pub(crate) fn is_edited(&self, i: usize) -> bool {
+        self.edits.rows.contains_key(&i)
     }
 
     /// Replaces the detected delimiter. Rows do not depend on it, so the index
@@ -114,28 +162,45 @@ impl Document {
     }
 
     pub(crate) fn data(&self) -> &[u8] {
-        self.mmap.as_deref().unwrap_or(&[])
+        self.base.mmap.as_deref().unwrap_or(&[])
+    }
+
+    fn starts(&self) -> &[u64] {
+        &self.base.starts
     }
 
     pub fn row_count(&self) -> usize {
-        self.starts.len()
+        self.starts().len()
+    }
+
+    pub(crate) fn delim(&self) -> &parse::Delim {
+        &self.delim
     }
 
     /// Row `i` cut to `MAX_RECORD_BYTES`, for reading and searching.
     pub(crate) fn record(&self, i: usize) -> &[u8] {
+        if let Some(rec) = self.edits.rows.get(&i) {
+            return &rec[..rec.len().min(MAX_RECORD_BYTES)];
+        }
         let rec = self.bytes_of(i);
         parse::trim_eol(&rec[..rec.len().min(MAX_RECORD_BYTES)])
     }
 
     /// Row `i` however long it is, for saving.
     pub(crate) fn full_record(&self, i: usize) -> &[u8] {
-        parse::trim_eol(self.bytes_of(i))
+        match self.edits.rows.get(&i) {
+            Some(rec) => rec,
+            None => parse::trim_eol(self.bytes_of(i)),
+        }
     }
 
-    /// Bytes of row `i` in the file, without touching the file.
+    /// Bytes of row `i`, without touching the file.
     pub(crate) fn record_len(&self, i: usize) -> usize {
-        let end = self.starts.get(i + 1).map_or(self.data().len(), |&e| e as usize);
-        end - self.starts[i] as usize
+        if let Some(rec) = self.edits.rows.get(&i) {
+            return rec.len();
+        }
+        let end = self.starts().get(i + 1).map_or(self.data().len(), |&e| e as usize);
+        end - self.starts()[i] as usize
     }
 
     /// Whether the file starts with a byte order mark.
@@ -143,10 +208,11 @@ impl Document {
         self.data().starts_with(b"\xEF\xBB\xBF")
     }
 
+    /// Row `i` as it is in the file, line end included.
     fn bytes_of(&self, i: usize) -> &[u8] {
         let data = self.data();
-        let end = self.starts.get(i + 1).map_or(data.len(), |&e| e as usize);
-        &data[self.starts[i] as usize..end]
+        let end = self.starts().get(i + 1).map_or(data.len(), |&e| e as usize);
+        &data[self.starts()[i] as usize..end]
     }
 
     pub(crate) fn cell_spans<'a>(&'a self, rec: &'a [u8]) -> impl Iterator<Item = (usize, usize)> + 'a {
@@ -155,7 +221,7 @@ impl Document {
 
     /// Whether the first row ends with CRLF.
     pub(crate) fn uses_crlf(&self) -> bool {
-        !self.starts.is_empty() && self.bytes_of(0).ends_with(b"\r\n")
+        !self.starts().is_empty() && self.bytes_of(0).ends_with(b"\r\n")
     }
 
     /// Returns decoded cells for rows `[start, start + count)`, clipped to the
@@ -260,17 +326,7 @@ impl Document {
         let n = self.row_count();
         let end = before_row.min(n);
         let test = self.row_test(m);
-        let last = |lo, hi| {
-            self.windows(lo, hi, BACK_WINDOW).into_par_iter().find_map_last(|(a, b)| {
-                let mut hit = None;
-                let mut row = a;
-                while let Some(r) = test.first_in(row, b) {
-                    hit = Some(r);
-                    row = r + 1;
-                }
-                hit
-            })
-        };
+        let last = |lo, hi| self.windows(lo, hi, BACK_WINDOW).into_par_iter().find_map_last(|(a, b)| test.last_in(a, b));
         last(0, end).or_else(|| last(end, n))
     }
 
@@ -280,8 +336,8 @@ impl Document {
         let mut out = Vec::new();
         let mut a = lo;
         while a < hi {
-            let stop = self.starts[a] + size as u64;
-            let b = (a + self.starts[a..hi].partition_point(|&s| s < stop)).max(a + 1);
+            let stop = self.starts()[a] + size as u64;
+            let b = (a + self.starts()[a..hi].partition_point(|&s| s < stop)).max(a + 1);
             out.push((a, b));
             a = b;
         }
@@ -304,7 +360,10 @@ pub(crate) struct RowTest<'a> {
 
 impl RowTest<'_> {
     pub fn matches(&self, row: usize) -> bool {
-        let rec = self.doc.record(row);
+        self.matches_record(self.doc.record(row))
+    }
+
+    pub fn matches_record(&self, rec: &[u8]) -> bool {
         if !self.by_cell {
             return self.m.is_match(rec);
         }
@@ -312,15 +371,44 @@ impl RowTest<'_> {
             && self.doc.cell_spans(rec).any(|(s, e)| self.m.is_match(&parse::cell_value(&rec[s..e], self.doc.quote_aware)))
     }
 
-    /// First matching row in `[a, b)`, scanning their bytes in one go.
-    fn first_in(&self, mut a: usize, b: usize) -> Option<usize> {
-        let (data, starts) = (self.doc.data(), &self.doc.starts);
+    /// First matching row in `[a, b)`. The file bytes of a changed row are
+    /// stale, so changed rows are tested on their own, and the scan of the
+    /// file stops at the first of them that matches.
+    fn first_in(&self, a: usize, b: usize) -> Option<usize> {
+        let edited = self.doc.edits.rows.range(a..b).map(|(&r, _)| r).find(|&r| self.matches(r));
+        self.scan_first(a, edited.unwrap_or(b)).or(edited)
+    }
+
+    /// Last matching row in `[a, b)`: the last changed row that matches, or a
+    /// row after it found in the file.
+    fn last_in(&self, a: usize, b: usize) -> Option<usize> {
+        let edited = self.doc.edits.rows.range(a..b).rev().map(|(&r, _)| r).find(|&r| self.matches(r));
+        let mut hit = edited;
+        let mut row = edited.map_or(a, |r| r + 1);
+        while let Some(r) = self.scan_first(row, b) {
+            hit = Some(r);
+            row = r + 1;
+        }
+        hit
+    }
+
+    /// First unchanged row in `[a, b)` that matches, scanning the file bytes
+    /// in one go.
+    fn scan_first(&self, mut a: usize, b: usize) -> Option<usize> {
+        let (data, starts) = (self.doc.data(), self.doc.starts());
         let end = starts.get(b).map_or(data.len(), |&s| s as usize);
         while a < b {
             let lo = starts[a] as usize;
-            let pos = if self.scan { self.m.candidate(&data[lo..end])? } else { 0 };
+            let pos = if self.scan {
+                match self.m.candidate(&data[lo..end]) {
+                    Some(p) => p,
+                    None => break,
+                }
+            } else {
+                0
+            };
             let row = a + starts[a..b].partition_point(|&s| s <= (lo + pos) as u64) - 1;
-            if self.matches(row) {
+            if !self.doc.is_edited(row) && self.matches(row) {
                 return Some(row);
             }
             a = row + 1;

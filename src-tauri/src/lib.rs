@@ -3,6 +3,7 @@ pub mod doc;
 mod index;
 pub mod matcher;
 mod parse;
+pub mod replace;
 pub mod save;
 mod text;
 pub mod view;
@@ -17,11 +18,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 const MAX_CELL_CHARS: usize = 2000;
 const MAX_ROWS_PER_CALL: usize = 2000;
+/// Memory for changed rows of one tab, the ones undo keeps included. A
+/// larger replace is only possible while saving to a new file.
+const MAX_EDIT_BYTES: usize = 512 << 20;
+
+/// Version numbers of changed rows, unique across tabs.
+static EDIT_VERSION: AtomicU64 = AtomicU64::new(1);
 
 /// Locks a mutex even if a panicking thread poisoned it; the guarded state is
 /// always left consistent between statements.
@@ -46,6 +53,36 @@ struct ViewState {
     filtered: Option<(view::Filter, bool, Arc<Vec<u32>>)>,
 }
 
+/// The last replace preview, kept so that replacing right after it needs no
+/// second scan.
+struct Pending {
+    spec: replace::Spec,
+    rows: Option<Arc<Vec<u32>>>,
+    header: bool,
+    /// Version of the changed rows it was computed on.
+    version: u64,
+    changes: Vec<(usize, Arc<[u8]>)>,
+}
+
+/// Replace history of a tab.
+#[derive(Default)]
+struct EditState {
+    undo: Vec<replace::Step>,
+    /// Memory the undo steps keep alive.
+    held: usize,
+    /// Version of the changed rows written by the last save of the whole file.
+    saved: Option<u64>,
+    pending: Option<Pending>,
+}
+
+impl EditState {
+    /// Whether there are changes no saved file has.
+    fn dirty(&self, doc: &Document) -> bool {
+        // Without changed rows the tab shows the file itself.
+        !doc.edits().rows.is_empty() && self.saved != Some(doc.edits().version)
+    }
+}
+
 /// One open file. Reopening a tab replaces the whole `Tab`, so work still
 /// running for the old file can never publish into the new one.
 struct Tab {
@@ -60,10 +97,12 @@ struct Tab {
     total: AtomicU64,
     save_done: AtomicU64,
     save_cancel: AtomicBool,
+    edit: Mutex<EditState>,
 }
 
 const PHASE_FILTER: u8 = 1;
 const PHASE_SORT: u8 = 2;
+const PHASE_REPLACE: u8 = 3;
 
 impl Tab {
     fn doc(&self) -> Result<Arc<Document>, String> {
@@ -85,6 +124,8 @@ impl Tab {
 struct AppState {
     tabs: Mutex<HashMap<u32, Arc<Tab>>>,
     next_id: AtomicU32,
+    /// The user chose to close the app with changes unsaved.
+    quitting: AtomicBool,
     /// Saves under way; closing the app waits for them to clean up.
     saving: Arc<AtomicU32>,
 }
@@ -92,6 +133,20 @@ struct AppState {
 impl AppState {
     fn tab(&self, id: u32) -> Result<Arc<Tab>, String> {
         lock(&self.tabs).get(&id).cloned().ok_or_else(|| "tab is closed".into())
+    }
+
+    fn any_dirty(&self) -> bool {
+        let tabs: Vec<Arc<Tab>> = lock(&self.tabs).values().cloned().collect();
+        tabs.iter().any(|t| t.doc().is_ok_and(|doc| lock(&t.edit).dirty(&doc)))
+    }
+}
+
+/// Clears the progress phase however the work that set it ends.
+struct PhaseReset<'a>(&'a AtomicU8);
+
+impl Drop for PhaseReset<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Relaxed);
     }
 }
 
@@ -182,6 +237,7 @@ fn open_file(
         total: AtomicU64::new(0),
         save_done: AtomicU64::new(0),
         save_cancel: AtomicBool::new(false),
+        edit: Mutex::new(EditState::default()),
     });
     let id = tab.unwrap_or_else(|| state.next_id.fetch_add(1, Relaxed) + 1);
     if let Some(old) = lock(&state.tabs).insert(id, new.clone()) {
@@ -356,17 +412,12 @@ async fn apply_view(
     state: State<'_, AppState>,
 ) -> Result<ViewInfo, String> {
     let t = state.tab(tab)?;
-    let doc = t.doc()?;
+    t.doc()?;
     tauri::async_runtime::spawn_blocking(move || {
         let my = t.epoch.fetch_add(1, Relaxed) + 1;
         let cancelled = || t.epoch.load(Relaxed) != my;
-        // Clears the progress phase however this returns.
-        struct PhaseReset<'a>(&'a AtomicU8);
-        impl Drop for PhaseReset<'_> {
-            fn drop(&mut self) {
-                self.0.store(0, Relaxed);
-            }
-        }
+        // Taken after the bump: a replace published later stops this work.
+        let doc = t.doc()?;
         let _reset = PhaseReset(&t.phase);
         let started = Instant::now();
         let n = doc.row_count();
@@ -457,11 +508,175 @@ fn view_progress(tab: u32, state: State<'_, AppState>) -> Result<Progress, Strin
         phase: match t.phase.load(Relaxed) {
             PHASE_FILTER => "filter",
             PHASE_SORT => "sort",
+            PHASE_REPLACE => "replace",
             _ => "",
         },
         done: t.done.load(Relaxed),
         total: t.total.load(Relaxed),
     })
+}
+
+#[derive(Serialize)]
+struct PreviewInfo {
+    rows: u64,
+    cells: u64,
+    hits: u64,
+    unwritable: u64,
+    long_rows: u64,
+    too_big: bool,
+    ms: u128,
+}
+
+#[derive(Serialize)]
+struct EditInfo {
+    /// Rows changed, or brought back by an undo.
+    rows: usize,
+    /// Steps left to undo.
+    undo: usize,
+    dirty: bool,
+}
+
+/// The filter/sort result if `view` is true.
+fn view_rows(t: &Tab, view: bool) -> Result<Option<Arc<Vec<u32>>>, String> {
+    Ok(if view { Some(lock(&t.view).rows.clone().ok_or("no filter is active")?) } else { None })
+}
+
+/// Makes `doc` the tab's document. A filter or sort still running read the
+/// old rows, so it is stopped, and the kept filter result is dropped. The rows
+/// shown stay as they are until the next filter or sort.
+fn publish(t: &Tab, doc: Arc<Document>) {
+    let mut v = lock(&t.view);
+    // The document first: work that starts after the bump must find it.
+    *lock(&t.job.result) = Some(Ok(doc));
+    t.epoch.fetch_add(1, Relaxed);
+    v.filtered = None;
+}
+
+/// Counts what replacing would change, in the filter/sort result with `view`
+/// or else in every row but the header. The changes are kept for `replace`.
+#[tauri::command]
+async fn replace_preview(
+    tab: u32,
+    spec: replace::Spec,
+    view: bool,
+    header: bool,
+    state: State<'_, AppState>,
+) -> Result<PreviewInfo, String> {
+    let t = state.tab(tab)?;
+    let r = replace::Replacer::new(t.doc()?.enc, &spec)?;
+    let rows = view_rows(&t, view)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let my = t.epoch.fetch_add(1, Relaxed) + 1;
+        let cancelled = || t.epoch.load(Relaxed) != my;
+        // Taken after the bump: a replace published later stops this count.
+        let doc = t.doc()?;
+        let _reset = PhaseReset(&t.phase);
+        let started = Instant::now();
+        let n = doc.row_count();
+        let first = usize::from(header).min(n);
+        lock(&t.edit).pending = None;
+        let budget = MAX_EDIT_BYTES.saturating_sub(doc.edits().bytes + lock(&t.edit).held);
+        t.phase.store(PHASE_REPLACE, Relaxed);
+        t.done.store(0, Relaxed);
+        t.total.store(rows.as_ref().map_or(n - first, |v| v.len()) as u64, Relaxed);
+        let p = std::panic::catch_unwind(AssertUnwindSafe(|| match &rows {
+            Some(v) => replace::preview(&doc, &r, v.len(), |i| v[i] as usize, budget, &t.done, &cancelled),
+            None => replace::preview(&doc, &r, n - first, |i| i + first, budget, &t.done, &cancelled),
+        }))
+        .unwrap_or_else(|_| Err("internal error while replacing".into()))?;
+        let info = PreviewInfo {
+            rows: p.rows,
+            cells: p.cells,
+            hits: p.hits,
+            unwritable: p.unwritable,
+            long_rows: p.long_rows,
+            too_big: p.too_big,
+            ms: started.elapsed().as_millis(),
+        };
+        if !p.too_big && !cancelled() {
+            let version = doc.edits().version;
+            lock(&t.edit).pending = Some(Pending { spec, rows, header, version, changes: p.changes });
+        }
+        Ok(info)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Makes the changes of the last preview, which must be for the same
+/// replace on the same rows.
+#[tauri::command]
+async fn replace(
+    tab: u32,
+    spec: replace::Spec,
+    view: bool,
+    header: bool,
+    state: State<'_, AppState>,
+) -> Result<EditInfo, String> {
+    let t = state.tab(tab)?;
+    let rows = view_rows(&t, view)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        // Read under the lock, so a replace or undo that runs at the same time
+        // cannot have published a newer document meanwhile.
+        let mut e = lock(&t.edit);
+        let doc = t.doc()?;
+        let same_rows = |p: &Pending| match (&p.rows, &rows) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        let p = e
+            .pending
+            .take()
+            .filter(|p| p.spec == spec && p.header == header && p.version == doc.edits().version && same_rows(p))
+            .ok_or("count the changes again")?;
+        let changed = p.changes.len();
+        if changed == 0 {
+            return Ok(EditInfo { rows: 0, undo: e.undo.len(), dirty: e.dirty(&doc) });
+        }
+        let (next, step) = replace::commit(doc.edits(), p.changes, EDIT_VERSION.fetch_add(1, Relaxed));
+        e.held += replace::step_bytes(&step);
+        e.undo.push(step);
+        let doc = Arc::new(doc.with_edits(next));
+        publish(&t, doc.clone());
+        Ok(EditInfo { rows: changed, undo: e.undo.len(), dirty: e.dirty(&doc) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Forgets the changes the last preview kept.
+#[tauri::command]
+fn drop_count(tab: u32, state: State<'_, AppState>) -> Result<(), String> {
+    lock(&state.tab(tab)?.edit).pending = None;
+    Ok(())
+}
+
+/// Undoes the last replace.
+#[tauri::command]
+async fn undo(tab: u32, state: State<'_, AppState>) -> Result<EditInfo, String> {
+    let t = state.tab(tab)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut e = lock(&t.edit);
+        let doc = t.doc()?;
+        let step = e.undo.pop().ok_or("nothing to undo")?;
+        e.held -= replace::step_bytes(&step);
+        e.pending = None;
+        let rows = step.len();
+        let next = replace::undo(doc.edits(), step, EDIT_VERSION.fetch_add(1, Relaxed));
+        let doc = Arc::new(doc.with_edits(next));
+        publish(&t, doc.clone());
+        Ok(EditInfo { rows, undo: e.undo.len(), dirty: e.dirty(&doc) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Closes the app even with unsaved changes; the user has been asked.
+#[tauri::command]
+fn quit(app: tauri::AppHandle, state: State<'_, AppState>) {
+    state.quitting.store(true, Relaxed);
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -500,6 +715,9 @@ struct SaveRequest {
     /// The first file row is a header, which the result does not include.
     header: bool,
     allow_lossy: bool,
+    /// Replace while saving, in every row but the header.
+    #[serde(default)]
+    replace: Option<replace::Spec>,
 }
 
 #[derive(Serialize)]
@@ -509,6 +727,8 @@ struct SaveInfo {
     lossy_rows: u64,
     first_lossy: Option<u64>,
     ms: u128,
+    /// Changes are left that no saved file has.
+    dirty: bool,
 }
 
 /// Counts a save as under way for as long as it lives.
@@ -550,23 +770,21 @@ async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> 
     if open.iter().any(|p| same_file::is_same_file(p, &request.path).unwrap_or(false)) {
         return Err("the file is open".into());
     }
-    let rows = if request.view {
-        Some(lock(&t.view).rows.clone().ok_or("no filter is active")?)
-    } else {
-        None
-    };
+    let rows = view_rows(&t, request.view)?;
+    let replacer = request.replace.as_ref().map(|s| replace::Replacer::new(doc.enc, s)).transpose()?;
     t.save_done.store(0, Relaxed);
     t.save_cancel.store(false, Relaxed);
     let saving = Saving::start(&state.saving);
     tauri::async_runtime::spawn_blocking(move || {
         let _saving = saving;
         let started = Instant::now();
+        let head = usize::from(request.header && doc.row_count() > 0);
         let options = save::Options {
             delimiter: &request.delimiter,
             target: request.encoding,
             allow_lossy: request.allow_lossy,
+            replace: replacer.as_ref().map(|r| (r, (head == 1).then_some(0))),
         };
-        let head = usize::from(request.header && doc.row_count() > 0);
         let o = std::panic::catch_unwind(AssertUnwindSafe(|| match &rows {
             None => save::save(&doc, &request.path, doc.row_count(), |i| i, &options, &t.save_done, &t.save_cancel),
             Some(v) => {
@@ -575,12 +793,19 @@ async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> 
             }
         }))
         .unwrap_or_else(|_| Err("internal error while saving".into()))?;
+        let mut e = lock(&t.edit);
+        // Only a copy of the whole file, as shown, counts as saving the changes.
+        if o.saved && rows.is_none() && replacer.is_none() {
+            e.saved = Some(doc.edits().version);
+        }
+        let dirty = t.doc().is_ok_and(|now| e.dirty(&now));
         Ok(SaveInfo {
             saved: o.saved,
             rows: o.rows,
             lossy_rows: o.lossy_rows,
             first_lossy: o.first_lossy,
             ms: started.elapsed().as_millis(),
+            dirty,
         })
     })
     .await
@@ -620,8 +845,24 @@ pub fn run() {
             pick_save_path,
             save_as,
             save_progress,
-            cancel_save
+            cancel_save,
+            replace_preview,
+            replace,
+            drop_count,
+            undo,
+            quit
         ])
+        .on_window_event(|window, event| {
+            // Unsaved changes: the page asks first, and calls `quit` if the
+            // user still wants to close.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                if !state.quitting.load(Relaxed) && state.any_dirty() {
+                    api.prevent_close();
+                    let _ = window.emit("close-requested", ());
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, event| {
