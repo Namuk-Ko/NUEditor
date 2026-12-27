@@ -171,12 +171,18 @@ function occurrences(text, re, cls) {
 }
 
 // What the applied filter matched in column `c`: the matching text for
-// contains and regex, the whole cell for a comparison.
+// contains and regex, the whole cell for a comparison every row meets.
 function filterRanges(text, c) {
-  const f = state.view && state.view.filter;
-  if (!f || (f.col !== null && f.col !== c) || text === "") return [];
-  if (TEXT_OPS.includes(f.op)) return occurrences(text, f.re, "f");
-  return [[0, text.length, "f"]];
+  if (!state.view || text === "") return [];
+  const out = [];
+  for (const f of state.view.marks) {
+    if (f.col !== null && f.col !== c) continue;
+    if (f.whole) return [[0, text.length, "f"]];
+    // Conditions can match overlapping text, which is marked once.
+    out.push(...outside(occurrences(text, f.re, "f"), out));
+    out.sort((a, b) => a[0] - b[0]);
+  }
+  return out;
 }
 
 const LEAD_CHARS = 6; // context kept before a match that had to be moved into view
@@ -240,11 +246,13 @@ function headerCell(c) {
   if (frozen.includes(c)) cls += " frozen";
   if (c === frozen.at(-1)) cls += " frozen-edge";
   if (c === state.selCol) cls += " colsel";
-  const f = state.view && state.view.filter;
-  if (f && f.col === c) cls += " filtered";
+  const filters = state.view ? state.view.marks.filter((f) => f.col === c) : [];
+  if (filters.length > 0) cls += " filtered";
   const h = makeCell(cls, cellLeft(c), state.widths[c], columnLabel(c));
   h.dataset.col = c;
-  if (f && f.col === c) h.title = tr("filterTip", { label: `${opLabel(f.op)} ${f.value}` });
+  if (filters.length > 0) {
+    h.title = tr("filterTip", { label: filters.map((f) => `${opLabel(f.op)} ${f.value}`).join(", ") });
+  }
   const sorted = state.sort && state.sort.col === c;
   const sortBtn = document.createElement("span");
   sortBtn.className = sorted ? "sortbtn on" : "sortbtn";
@@ -344,8 +352,7 @@ function paintInspector() {
 function selectColumn(c) {
   state.selCol = c;
   clearSelection(state);
-  state.filter.col = String(c);
-  refreshColumnSelect();
+  if (takesColumn()) setFilterColumn(c);
   scheduleRender();
 }
 

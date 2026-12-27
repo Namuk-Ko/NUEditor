@@ -50,7 +50,7 @@ struct Job {
 struct ViewState {
     rows: Option<Arc<Vec<u32>>>,
     /// Last filter and its rows, so changing only the sort skips the scan.
-    filtered: Option<(view::Filter, bool, Arc<Vec<u32>>)>,
+    filtered: Option<(view::Filters, bool, Arc<Vec<u32>>)>,
 }
 
 /// The last replace preview, kept so that replacing right after it needs no
@@ -406,7 +406,7 @@ async fn get_row_text(tab: u32, row: usize, state: State<'_, AppState>) -> Resul
 #[tauri::command]
 async fn apply_view(
     tab: u32,
-    filter: Option<view::Filter>,
+    filter: Option<view::Filters>,
     sort: Option<SortSpec>,
     header: bool,
     state: State<'_, AppState>,

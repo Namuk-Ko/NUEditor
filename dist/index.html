@@ -29,20 +29,31 @@
   </header>
   <nav id="tabs" class="tabs" data-t-aria-label="tabs.aria"></nav>
   <div class="filter-bar" id="filter-bar">
-    <label for="f-col" data-t="filter"></label>
-    <select id="f-col" data-t-title="filterCol.tip"></select>
-    <select id="f-op" data-t-title="filterOp.tip">
-      <option value="contains" data-t="op.contains"></option>
-      <option value="regex" data-t="op.regex"></option>
-      <option value="eq">=</option>
-      <option value="ne">!=</option>
-      <option value="gt">&gt;</option>
-      <option value="ge">&gt;=</option>
-      <option value="lt">&lt;</option>
-      <option value="le">&lt;=</option>
+    <span class="f-title" data-t="filter"></span>
+    <select id="f-any" data-t-title="filterAny.tip" hidden>
+      <option value="all" data-t="filterAll"></option>
+      <option value="any" data-t="filterAny"></option>
     </select>
-    <input id="filter" type="text" spellcheck="false" data-t-placeholder="filter.ph" />
-    <label class="check" id="f-case-label"><input type="checkbox" id="f-case" /> <span data-t="matchCase"></span></label>
+    <div id="f-conds"></div>
+    <template id="f-row">
+      <div class="f-row">
+        <select class="f-col" data-t-title="filterCol.tip"></select>
+        <select class="f-op" data-t-title="filterOp.tip">
+          <option value="contains" data-t="op.contains"></option>
+          <option value="regex" data-t="op.regex"></option>
+          <option value="eq">=</option>
+          <option value="ne">!=</option>
+          <option value="gt">&gt;</option>
+          <option value="ge">&gt;=</option>
+          <option value="lt">&lt;</option>
+          <option value="le">&lt;=</option>
+        </select>
+        <input class="f-value" type="text" spellcheck="false" data-t-placeholder="filter.ph" />
+        <label class="check f-case-label"><input type="checkbox" class="f-case" /> <span data-t="matchCase"></span></label>
+        <button class="f-remove" data-t="removeCondition" data-t-title="removeCondition.tip"></button>
+      </div>
+    </template>
+    <button id="btn-add" data-t="addCondition" data-t-title="addCondition.tip"></button>
     <button id="btn-apply" data-t="apply" data-t-title="apply.tip"></button>
     <button id="btn-clear" data-t="clear" data-t-title="clear.tip"></button>
     <span class="hint" data-t="filter.hint"></span>
@@ -129,6 +140,7 @@
   <script src="i18n.js"></script>
   <script src="grid.js"></script>
   <script src="menu.js"></script>
+  <script src="filter.js"></script>
   <script src="main.js"></script>
   <script src="save.js"></script>
   <script src="replace.js"></script>

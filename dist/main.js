@@ -37,8 +37,8 @@ function blankTab() {
     reveal: false,    // scroll to the selection when the tab is shown again
     findGen: 0,       // bumps with every search, so only the last one counts
     selCol: -1,       // column selected by a header click
-    view: null,       // { count, filter } while a filter/sort is active
-    applied: null,    // filter behind the view; `filter` is what the bar shows
+    view: null,       // { count, marks } while a filter/sort is active
+    applied: null,    // filter behind the view; `filters` is what the bar shows
     viewGen: 0,       // bumps when a pending filter result must be ignored
     sort: null,       // { col, desc }
     applying: false,
@@ -53,7 +53,9 @@ function blankTab() {
     delimText: null,  // what was typed for a custom delimiter, null for a preset
     dropped: false,   // reopening removed a filter or sort
     size: 0,
-    filter: { col: "", op: "contains", value: "", matchCase: false },
+    filters: [blankCondition()], // conditions in the bar, applied or not
+    filterAny: false, // one condition is enough
+    filterCur: 0,     // the condition last used
     scrollTop: 0,
     scrollLeft: 0,
     msg: "",
@@ -99,12 +101,8 @@ function paintChrome() {
   $("opt-quote").checked = state.quoteAware;
   paintDelimiter();
   paintButtons();
-  $("f-op").value = state.filter.op;
-  $("filter").value = state.filter.value;
   paintNotice();
-  $("f-case").checked = state.filter.matchCase;
-  paintCase();
-  refreshColumnSelect();
+  paintFilters();
   paintInspector();
   renderTabs();
 }
@@ -408,17 +406,6 @@ function columnLabel(c, t = state) {
   return letterName(c);
 }
 
-function refreshColumnSelect() {
-  const sel = $("f-col");
-  const frag = document.createDocumentFragment();
-  const all = new Option(tr("allColumns"), "");
-  frag.append(all);
-  for (let c = 0; c < state.widths.length; c++) frag.append(new Option(columnLabel(c), String(c)));
-  sel.replaceChildren(frag);
-  sel.value = state.filter.col;
-  if (sel.value !== state.filter.col) sel.value = "";
-}
-
 // Original data row number (1-based) of a file row id.
 const rowNumber = (id) => id - offset() + 1;
 
@@ -514,37 +501,6 @@ async function gotoRow() {
 
 // ---------- filter / sort ----------
 
-const TEXT_OPS = ["contains", "regex"];
-
-function readFilter() {
-  state.filter = {
-    col: $("f-col").value, op: $("f-op").value, value: $("filter").value, matchCase: $("f-case").checked,
-  };
-  paintCase();
-  return state.filter;
-}
-
-// Case only matters where text is tested for being the same.
-function paintCase() {
-  $("f-case-label").hidden = !["contains", "regex", "eq", "ne"].includes(state.filter.op);
-}
-
-const OP_SIGNS = { eq: "=", ne: "!=", gt: ">", ge: ">=", lt: "<", le: "<=" };
-// Built when shown, so it follows a change of language.
-const opLabel = (op) => OP_SIGNS[op] ?? tr(`op.${op}`);
-
-// What to highlight for a filter.
-function filterMarks(f) {
-  const col = f.col === "" ? null : Number(f.col);
-  let re = null;
-  if (f.op === "contains") {
-    re = textPattern(f.value, f.matchCase);
-  } else if (f.op === "regex") {
-    re = regexPattern(f.value, f.matchCase);
-  }
-  return { col, op: f.op, value: f.value, re };
-}
-
 // Interface text for every error the engine returns, by text key. An
 // unknown one is shown as it is, after an introduction.
 const ERRORS = [
@@ -591,13 +547,13 @@ async function applyView(what, prevSort = state.sort) {
   if (t.totalRows === 0 || t.applying || t.id === null) return;
   const prevApplied = t.applied;
   if (what === "filter") {
-    const typed = readFilter();
-    const text = TEXT_OPS.includes(typed.op);
-    if (!text && typed.col === "") {
+    readConditions();
+    const typed = typedFilter(t);
+    if (typed && typed.conditions.some((c) => !TEXT_OPS.includes(c.op) && c.col === "")) {
       setMessage(errorText("choose a column to compare"), true, t);
       return;
     }
-    t.applied = text && typed.value === "" ? null : { ...typed };
+    t.applied = typed;
   }
   const f = t.applied;
   if (!f && !t.sort) {
@@ -623,12 +579,12 @@ async function applyView(what, prevSort = state.sort) {
   try {
     const info = await invoke("apply_view", {
       tab: t.id,
-      filter: f ? { column: f.col === "" ? null : Number(f.col), op: f.op, value: f.value, match_case: f.matchCase } : null,
+      filter: f && filterRequest(f),
       sort: t.sort ? { column: t.sort.col, desc: t.sort.desc } : null,
       header: t.headerOn,
     });
     if (stale()) return;
-    t.view = { count: info.count, filter: f && filterMarks(f) };
+    t.view = { count: info.count, marks: f ? filterMarks(f) : [] };
     resetCache(t);
     clearSelection(t);
     t.scrollTop = 0;
@@ -706,22 +662,18 @@ $("btn-find").addEventListener("click", () => findNext());
 $("btn-prev").addEventListener("click", () => findNext(true));
 $("btn-apply").addEventListener("click", () => applyView("filter"));
 $("btn-clear").addEventListener("click", () => {
-  $("filter").value = "";
-  readFilter();
+  resetFilters();
   clearView(state, tr("viewCleared"));
 });
-for (const id of ["f-col", "f-op", "f-case"]) $(id).addEventListener("change", readFilter);
-$("filter").addEventListener("input", readFilter);
 
 // Enter confirms a typed value, except the Enter that ends Korean composition
 // (WebKit reports that one only through keyCode 229).
+const isEnter = (e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229;
+
 function onEnter(id, action) {
-  $(id).addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) action(e);
-  });
+  $(id).addEventListener("keydown", (e) => { if (isEnter(e)) action(e); });
 }
 
-onEnter("filter", () => applyView("filter"));
 onEnter("search", (e) => findNext(e.shiftKey));
 onEnter("goto", gotoRow);
 onEnter("delim-custom", typeDelimiter);
@@ -782,7 +734,7 @@ async function setDelimiter(delim, text) {
   t.noticeOff = false;
   t.delim = delim;
   t.delimText = text;
-  t.filter.col = ""; // the columns change, so the old number means another one
+  for (const f of t.filters) f.col = ""; // the columns change, so the old number means another one
   if (t.path) openPath(t.path, t);
 }
 
@@ -832,7 +784,7 @@ window.addEventListener("keydown", (e) => {
   else if (mod && key === "h") { e.preventDefault(); openReplaceDialog(); }
   else if (mod && key === "f") { e.preventDefault(); $("search").select(); }
   else if (mod && key === "g") { e.preventDefault(); $("goto").select(); }
-  else if (mod && key === "l") { e.preventDefault(); $("filter").select(); }
+  else if (mod && key === "l") { e.preventDefault(); filterInput().select(); }
   else if (mod && key === "w") { e.preventDefault(); if (tabs.includes(state)) closeTab(state); }
   else if (mod && e.key === "Tab" && tabs.length > 1) {
     e.preventDefault();

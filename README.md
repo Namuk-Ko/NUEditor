@@ -46,7 +46,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 
 **Finding data**
 - Search the whole file, for text or a regular expression
-- Filter rows by text, regular expression or comparison
+- Filter rows by text, regular expression or comparison, with up to 5 conditions that must all match or of which any one is enough
 - Match or ignore case when you search and filter
 - Highlight the text that matched
 - Sort numbers as numbers and text as text (values like `1,500` count as numbers)
@@ -100,7 +100,6 @@ Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files we
 ## Not available yet
 
 - Editing cells
-- Combining several filter conditions
 - Opening UTF-16 files
 
 ## Build from source

@@ -33,6 +33,13 @@ const TEXT = {
     "filter": "필터",
     "filterCol.tip": "필터할 열",
     "filterOp.tip": "조건",
+    "filterAll": "모두 만족",
+    "filterAny": "하나라도 만족",
+    "filterAny.tip": "조건이 여러 개일 때 맞추는 방법",
+    "addCondition": "조건 추가",
+    "addCondition.tip": "필터 조건 추가 (5개까지)",
+    "removeCondition": "삭제",
+    "removeCondition.tip": "이 조건 삭제",
     "op.contains": "포함",
     "op.regex": "정규식",
     "filter.ph": "값 (Ctrl+L)  예: 서울, ^user_1, 1000",
@@ -221,6 +228,13 @@ const TEXT = {
     "filter": "Filter",
     "filterCol.tip": "Column to filter",
     "filterOp.tip": "Condition",
+    "filterAll": "Match all",
+    "filterAny": "Match any",
+    "filterAny.tip": "How several conditions are combined",
+    "addCondition": "Add",
+    "addCondition.tip": "Add a filter condition (up to 5)",
+    "removeCondition": "Remove",
+    "removeCondition.tip": "Remove this condition",
     "op.contains": "Contains",
     "op.regex": "Regex",
     "filter.ph": "Value (Ctrl+L)  e.g. Seoul, ^user_1, 1000",
@@ -403,11 +417,11 @@ const rowsText = (n) => tr("rows", { n });
 
 // Fills the page's fixed text: data-t sets the text, data-t-title and the
 // like set that attribute.
-function applyStaticText() {
+function applyStaticText(root = document) {
   document.documentElement.lang = lang;
-  for (const el of document.querySelectorAll("[data-t]")) el.textContent = tr(el.dataset.t);
+  for (const el of root.querySelectorAll("[data-t]")) el.textContent = tr(el.dataset.t);
   for (const attr of ["title", "placeholder", "aria-label"]) {
-    for (const el of document.querySelectorAll(`[data-t-${attr}]`)) el.setAttribute(attr, tr(el.getAttribute(`data-t-${attr}`)));
+    for (const el of root.querySelectorAll(`[data-t-${attr}]`)) el.setAttribute(attr, tr(el.getAttribute(`data-t-${attr}`)));
   }
 }
 

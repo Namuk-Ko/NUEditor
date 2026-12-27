@@ -3,7 +3,7 @@
 
 use nueditor_lib::doc::Document;
 use nueditor_lib::matcher::Matcher;
-use nueditor_lib::view::{self, Filter, Op};
+use nueditor_lib::view::{self, Filter, Filters, Op};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Instant;
 
@@ -44,9 +44,10 @@ fn main() {
         ("amount > 99990", Filter { column: Some(3), op: Op::Gt, value: "99990".into(), match_case: true }),
     ];
     let mut seoul = Vec::new();
-    for (label, f) in &filters {
+    for (label, f) in filters {
         let t = Instant::now();
-        let rows = view::filter(&doc, 1, f, &done, &never).expect("filter failed");
+        let f = Filters { conditions: vec![f], any: false };
+        let rows = view::filter(&doc, 1, &f, &done, &never).expect("filter failed");
         println!("filter {label}: {} rows in {:.2}s", rows.len(), t.elapsed().as_secs_f64());
         if label.starts_with("city") {
             seoul = rows;

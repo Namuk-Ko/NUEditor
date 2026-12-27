@@ -141,9 +141,8 @@ function moveColumn(c, dir) {
 }
 
 function filterByColumn(c) {
-  state.filter.col = String(c);
-  refreshColumnSelect();
-  $("filter").focus();
+  setFilterColumn(c);
+  filterInput().focus();
 }
 
 // ---------- menus ----------
