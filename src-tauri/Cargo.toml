@@ -2,6 +2,8 @@
 name = "nueditor"
 version = "0.1.1"
 edition = "2021"
+license = "MIT"
+publish = false
 
 [lib]
 name = "nueditor_lib"

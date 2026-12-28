@@ -40,6 +40,7 @@ jobs:
           app=src-tauri/target/universal-apple-darwin/release/bundle/macos/NUEditor.app
           codesign --verify --deep --strict --verbose=2 "$app"
           lipo "$app/Contents/MacOS/nueditor" -verify_arch arm64 x86_64
+          for f in LICENSE.txt THIRD-PARTY-NOTICES.txt; do test -s "$app/Contents/Resources/$f"; done
           # The app must still be running a few seconds after launch.
           "$app/Contents/MacOS/nueditor" & pid=$!
           sleep 8

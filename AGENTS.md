@@ -124,11 +124,12 @@ cargo run --release --example bench -- big.csv --view         # 시간 재기
 PR을 머지할 때마다 릴리스하지 않습니다. 마일스톤에 넣은 이슈가 모두 닫히면 그 버전을 냅니다. 사용자가 바로 겪는 버그만 예외로, 패치 버전(`0.1.2`)을 따로 냅니다. 릴리스 브랜치는 만들지 않고 main의 커밋에 태그를 답니다. 이미 낸 버전을 고쳐야 하는데 main에 아직 내보내면 안 되는 변경이 있으면, 그때 태그에서 브랜치를 땁니다.
 
 1. 버전을 `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`에서 함께 올리고, `package-lock.json`과 `Cargo.lock`도 맞춥니다. README에 적힌 버전도 고칩니다.
-2. Windows에서 `npx tauri build`로 `NUEditor_x.y.z_x64-setup.exe`를 만듭니다.
-3. 포터블 zip은 자동으로 만들어지지 않습니다. 같은 빌드의 `nueditor.exe`를 `NUEditor.exe`로 바꿔 `LICENSE.txt`와 함께 `NUEditor/` 폴더에 넣고 `NUEditor_x.y.z_x64-portable.zip`으로 묶습니다. Windows PowerShell의 `Compress-Archive`는 경로를 역슬래시로 저장해 다른 압축 해제 도구에서 깨질 수 있으니, Python `zipfile`처럼 `/`로 저장하는 도구를 씁니다.
-4. `Mac build`를 실행해 `NUEditor-mac`에서 dmg를 받습니다.
-5. 세 파일을 같은 커밋에서 만들었는지 확인하고 직접 실행해 봅니다.
-6. 릴리스에 올린 뒤 다시 받아 해시가 같은지 확인합니다.
+2. 의존성이 바뀌었으면 `src-tauri` 폴더에서 `node notices.mjs`로 `THIRD-PARTY-NOTICES.txt`(라이브러리 라이선스 고지)를 다시 만들어 커밋합니다. `cargo install cargo-about --features cli`가 필요합니다. 설치 파일과 dmg에는 빌드할 때 자동으로 들어갑니다.
+3. Windows에서 `npx tauri build`로 `NUEditor_x.y.z_x64-setup.exe`를 만듭니다.
+4. 포터블 zip은 자동으로 만들어지지 않습니다. 같은 빌드의 `nueditor.exe`를 `NUEditor.exe`로 바꿔 `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt`와 함께 `NUEditor/` 폴더에 넣고 `NUEditor_x.y.z_x64-portable.zip`으로 묶습니다. Windows PowerShell의 `Compress-Archive`는 경로를 역슬래시로 저장해 다른 압축 해제 도구에서 깨질 수 있으니, Python `zipfile`처럼 `/`로 저장하는 도구를 씁니다.
+5. `Mac build`를 실행해 `NUEditor-mac`에서 dmg를 받습니다.
+6. 세 파일을 같은 커밋에서 만들었는지 확인하고 직접 실행해 봅니다.
+7. 릴리스에 올린 뒤 다시 받아 해시가 같은지 확인합니다.
 
 ## 4. 정해 둔 것
 
@@ -142,7 +143,7 @@ PR을 머지할 때마다 릴리스하지 않습니다. 마일스톤에 넣은 �
 ## 5. 알려진 한계
 
 - `"abc"def`처럼 닫는 따옴표 뒤에 글자가 붙은 셀은 "행 전체" 필터와 검색이 이어진 부분(`cd`)을 찾지 못합니다. 열을 골라 필터하면 찾습니다.
-- 정규식은 필터에만 있습니다. Rust `regex`를 쓰므로 lookaround(`(?=...)`, `(?<=...)`)와 backreference(`\1`)는 지원하지 않습니다.
+- 정규식은 Rust `regex`를 쓰므로 lookaround(`(?=...)`, `(?<=...)`)와 backreference(`\1`)는 지원하지 않습니다.
 - UTF-16 파일은 열 수 없습니다.
 - 앱을 닫을 때 저장을 정리하는 시간이 5초를 넘으면 임시 파일이 남을 수 있습니다.
 

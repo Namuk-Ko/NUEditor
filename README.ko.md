@@ -116,4 +116,4 @@ npx tauri build    # 설치 파일 만들기
 
 ## 라이선스
 
-[MIT](LICENSE)
+[MIT](LICENSE). 앱에 들어 있는 오픈소스 라이브러리의 라이선스는 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)에 있습니다.

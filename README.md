@@ -116,4 +116,4 @@ To test the engine, run `cargo test` in the `src-tauri` folder.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The open source libraries in the app are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
