@@ -52,9 +52,10 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Sort numbers as numbers and text as text (values like `1,500` count as numbers)
 
 **Changing data**
+- Edit a single cell in the box above the grid (you can change its height)
 - Replace text in every column or one, in the whole file or only in the filtered rows
 - See how many places will change before replacing, and use regular expression groups (`(\d+)-(\d+)` to `$2-$1`)
-- Undo a replace. The original file is never changed: save the result as a new file, and you are asked before unsaved changes are discarded
+- Undo changes. The original file is never changed: save the result as a new file, and you are asked before unsaved changes are discarded
 
 **Viewing and exporting**
 - Freeze rows and columns, and hide, reorder or resize columns
@@ -73,7 +74,8 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+O | Open a file |
 | Ctrl+S | Save as a new file |
 | Ctrl+H | Replace |
-| Ctrl+Z | Undo the last replace |
+| F2, double-click a cell | Edit the cell (Enter confirms, Shift+Enter adds a line, Esc cancels) |
+| Ctrl+Z | Undo the last change |
 | Ctrl+F | Go to the search box |
 | F3, Shift+F3 | Find next, find previous |
 | Ctrl+L | Go to the filter box |
@@ -99,7 +101,6 @@ Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files we
 
 ## Not available yet
 
-- Editing cells
 - Opening UTF-16 files
 
 ## Build from source

@@ -65,6 +65,13 @@
   </div>
   <div class="progress" id="progress"><div class="bar" id="progress-bar"></div></div>
 
+  <div id="cell-bar" class="cell-bar">
+    <div id="cell-place" class="cell-place"></div>
+    <div class="cell-box">
+      <textarea id="cell-text" spellcheck="false" readonly data-t-aria-label="cell.aria" data-t-title="cell.tip"></textarea>
+    </div>
+    <div id="cell-grip" class="cell-grip" data-t-title="cellGrip.tip"></div>
+  </div>
   <main id="viewport" class="viewport" tabindex="0">
     <div id="canvas" class="canvas">
       <div id="head" class="head"></div>
@@ -73,7 +80,6 @@
     <div id="empty" class="empty" data-t="empty"></div>
   </main>
 
-  <section id="inspector" class="inspector" data-t-aria-label="inspector.aria"></section>
   <footer class="statusbar">
     <span id="st-file"></span>
     <span id="st-msg" class="msg"></span>
@@ -141,6 +147,7 @@
   <script src="grid.js"></script>
   <script src="menu.js"></script>
   <script src="filter.js"></script>
+  <script src="cell.js"></script>
   <script src="main.js"></script>
   <script src="save.js"></script>
   <script src="replace.js"></script>

@@ -114,7 +114,7 @@ function hideColumn(c) {
   state.hidden.add(c);
   if (state.selCol === c) state.selCol = -1;
   if (state.activeCol === c) state.activeCol = -1;
-  paintInspector();
+  paintCell();
   layout();
   render();
 }

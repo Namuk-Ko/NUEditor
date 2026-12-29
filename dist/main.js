@@ -103,7 +103,7 @@ function paintChrome() {
   paintButtons();
   paintNotice();
   paintFilters();
-  paintInspector();
+  paintCell();
   renderTabs();
 }
 
@@ -132,7 +132,7 @@ function clearSelection(t) {
   t.selRow = null;
   t.activeCol = -1;
   t.reveal = false;
-  if (t === state) paintInspector();
+  if (t === state) paintCell();
 }
 
 function resetCache(t = state) {
@@ -363,7 +363,10 @@ async function fetchBlock(t, b) {
       t.cache.delete(oldest);
     }
     absorbColumns(t, block.rows, !inView && b === 0);
-    if (t === state) scheduleRender();
+    if (t === state) {
+      if (t.selected >= 0 && !t.selRow) paintCell(); // selected before it was read
+      scheduleRender();
+    }
   } catch (e) {
     if (cacheGen === t.cacheGen) setMessage(errorText(e), true, t);
   } finally {
@@ -407,7 +410,7 @@ function columnLabel(c, t = state) {
 }
 
 // Original data row number (1-based) of a file row id.
-const rowNumber = (id) => id - offset() + 1;
+const rowNumber = (id, t = state) => id - offset(t) + 1;
 
 // ---------- search / goto ----------
 
@@ -518,6 +521,12 @@ const ERRORS = [
   [/^no filter is active/, "err.noView"],
   [/^row out of range/, "err.noRow"],
   [/^the row is too long to copy/, "err.rowTooLong"],
+  [/^the row is too long to edit/, "err.rowTooLongToEdit"],
+  [/^the cell has broken characters/, "err.brokenCell"],
+  [/^the cell has changed/, "err.cellChanged"],
+  [/^the text does not exist in/, "err.textEncoding"],
+  [/^the cell cannot hold this text/, "err.cellCannotHold"],
+  [/^too many changes to keep/, "err.tooManyChanges"],
   [/^a row is too long/, "err.recordTooLong"],
   [/^the file is open/, "err.fileOpen"],
   [/^cannot (create|write|replace) file: (.*)/s, "err.save", 2],
@@ -577,6 +586,8 @@ async function applyView(what, prevSort = state.sort) {
     setMessage(tr(step, { pct: pct.toFixed(0) }), false, t);
   }, 150);
   try {
+    // A change made later would stop this.
+    if (!(await cellSaved)) throw "cell refused";
     const info = await invoke("apply_view", {
       tab: t.id,
       filter: f && filterRequest(f),
@@ -604,7 +615,8 @@ async function applyView(what, prevSort = state.sort) {
       if (t === state) paintChrome();
     }
     const name = what === "sort" || !f ? "sort" : "filter";
-    if (String(e) === "cancelled") setMessage(tr(`${name}Cancelled`), false, t);
+    if (e === "cell refused") { /* its own message stays */ }
+    else if (String(e) === "cancelled") setMessage(tr(`${name}Cancelled`), false, t);
     else setMessage(tr(`${name}Error`, { error: errorText(e) }), true, t);
   } finally {
     clearInterval(timer);
@@ -791,6 +803,7 @@ window.addEventListener("keydown", (e) => {
     const i = tabs.indexOf(state);
     activate(tabs[(i + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
   }
+  else if (e.key === "F2") { e.preventDefault(); cellInput.focus(); }
   else if (e.key === "F3") { e.preventDefault(); findNext(e.shiftKey); }
   else if (typing()) { /* leave keys to the focused field */ }
   else if (mod && key === "z") { e.preventDefault(); undoReplace(); }
@@ -823,5 +836,6 @@ $("lang").addEventListener("change", () => {
   render();
 });
 
+setCellLines(Number(localStorage.getItem("cellLines")) || 2);
 paintChrome();
 render();

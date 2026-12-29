@@ -126,6 +126,8 @@ struct AppState {
     next_id: AtomicU32,
     /// The user chose to close the app with changes unsaved.
     quitting: AtomicBool,
+    /// Text typed into a cell is not confirmed yet.
+    typing: AtomicBool,
     /// Saves under way; closing the app waits for them to clean up.
     saving: Arc<AtomicU32>,
 }
@@ -137,7 +139,11 @@ impl AppState {
 
     fn any_dirty(&self) -> bool {
         let tabs: Vec<Arc<Tab>> = lock(&self.tabs).values().cloned().collect();
-        tabs.iter().any(|t| t.doc().is_ok_and(|doc| lock(&t.edit).dirty(&doc)))
+        tabs.iter().any(|t| {
+            // Locked first, so a change being made is waited for.
+            let e = lock(&t.edit);
+            t.doc().is_ok_and(|doc| e.dirty(&doc))
+        })
     }
 }
 
@@ -534,6 +540,19 @@ struct EditInfo {
     /// Steps left to undo.
     undo: usize,
     dirty: bool,
+    /// The row as it is now, if only one was changed.
+    row: Option<RowNow>,
+}
+
+#[derive(Serialize)]
+struct RowNow {
+    id: usize,
+    cells: Vec<String>,
+}
+
+fn edit_info(e: &EditState, doc: &Document, rows: usize, one: Option<usize>) -> EditInfo {
+    let row = one.map(|id| RowNow { id, cells: doc.rows(id, 1, MAX_CELL_CHARS).pop().unwrap_or_default() });
+    EditInfo { rows, undo: e.undo.len(), dirty: e.dirty(doc), row }
 }
 
 /// The filter/sort result if `view` is true.
@@ -632,17 +651,67 @@ async fn replace(
             .ok_or("count the changes again")?;
         let changed = p.changes.len();
         if changed == 0 {
-            return Ok(EditInfo { rows: 0, undo: e.undo.len(), dirty: e.dirty(&doc) });
+            return Ok(edit_info(&e, &doc, 0, None));
         }
         let (next, step) = replace::commit(doc.edits(), p.changes, EDIT_VERSION.fetch_add(1, Relaxed));
         e.held += replace::step_bytes(&step);
         e.undo.push(step);
         let doc = Arc::new(doc.with_edits(next));
         publish(&t, doc.clone());
-        Ok(EditInfo { rows: changed, undo: e.undo.len(), dirty: e.dirty(&doc) })
+        Ok(edit_info(&e, &doc, changed, None))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Whole text of one cell, to be edited.
+#[tauri::command]
+async fn get_cell(tab: u32, row: usize, col: usize, state: State<'_, AppState>) -> Result<String, String> {
+    let doc = state.tab(tab)?.doc()?;
+    if row >= doc.row_count() {
+        return Err("row out of range".into());
+    }
+    replace::cell_text(&doc, row, col)
+}
+
+/// Puts `text` in one cell, which held `old`.
+#[tauri::command]
+async fn set_cell(
+    tab: u32,
+    row: usize,
+    col: usize,
+    old: String,
+    text: String,
+    state: State<'_, AppState>,
+) -> Result<EditInfo, String> {
+    let t = state.tab(tab)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut e = lock(&t.edit);
+        let doc = t.doc()?;
+        if row >= doc.row_count() {
+            return Err("row out of range".into());
+        }
+        let rec = replace::set_cell(&doc, row, col, &old, &text)?;
+        if doc.edits().bytes + e.held + doc::entry_bytes(&rec) > MAX_EDIT_BYTES {
+            return Err("too many changes to keep in memory".into());
+        }
+        e.pending = None;
+        let (next, step) = replace::commit(doc.edits(), vec![(row, rec.into())], EDIT_VERSION.fetch_add(1, Relaxed));
+        e.held += replace::step_bytes(&step);
+        e.undo.push(step);
+        let doc = Arc::new(doc.with_edits(next));
+        publish(&t, doc.clone());
+        Ok(edit_info(&e, &doc, 1, Some(row)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Tells whether text is being typed into a cell, which closing the app
+/// would lose.
+#[tauri::command]
+fn set_typing(on: bool, state: State<'_, AppState>) {
+    state.typing.store(on, Relaxed);
 }
 
 /// Forgets the changes the last preview kept.
@@ -663,13 +732,20 @@ async fn undo(tab: u32, state: State<'_, AppState>) -> Result<EditInfo, String> 
         e.held -= replace::step_bytes(&step);
         e.pending = None;
         let rows = step.len();
+        let one = if rows == 1 { Some(step[0].0) } else { None };
         let next = replace::undo(doc.edits(), step, EDIT_VERSION.fetch_add(1, Relaxed));
         let doc = Arc::new(doc.with_edits(next));
         publish(&t, doc.clone());
-        Ok(EditInfo { rows, undo: e.undo.len(), dirty: e.dirty(&doc) })
+        Ok(edit_info(&e, &doc, rows, one))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Whether a tab has changes no saved file has.
+#[tauri::command]
+async fn has_unsaved(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.any_dirty())
 }
 
 /// Closes the app even with unsaved changes; the user has been asked.
@@ -848,6 +924,10 @@ pub fn run() {
             cancel_save,
             replace_preview,
             replace,
+            get_cell,
+            set_cell,
+            set_typing,
+            has_unsaved,
             drop_count,
             undo,
             quit
@@ -857,7 +937,7 @@ pub fn run() {
             // user still wants to close.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
-                if !state.quitting.load(Relaxed) && state.any_dirty() {
+                if !state.quitting.load(Relaxed) && (state.typing.load(Relaxed) || state.any_dirty()) {
                     api.prevent_close();
                     let _ = window.emit("close-requested", ());
                 }

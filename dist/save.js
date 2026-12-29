@@ -12,7 +12,8 @@ const saveNote = (text, isError = false) => {
   $("save-note").classList.toggle("error", isError);
 };
 
-function openSaveDialog(replace = null) {
+async function openSaveDialog(replace = null) {
+  if (!(await confirmCell())) return;
   if (saveDialog.open || state.id === null || state.totalRows === 0) return;
   if (state.applying) { setMessage(tr("saveWhileApplying"), true); return; }
   const t = (target = state);
