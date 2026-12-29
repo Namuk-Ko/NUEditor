@@ -312,18 +312,63 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   pointer-events: none;
 }
 
-.inspector {
-  max-height: 120px;
-  min-height: 0;
-  overflow: auto;
-  padding: 0 12px;
-  white-space: pre-wrap;
-  word-break: break-all;
+/* The selected cell. The height changes only by dragging the grip, so the grid
+   stays in place; while typing, the box grows over the grid instead. */
+.cell-bar {
+  --lines: 2;
+  position: relative;
+  display: flex;
+  flex: none;
+  height: calc(18px * var(--lines) + 12px);
+  max-height: 40vh;
   background: var(--surface);
-  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
-
-.inspector:not(:empty) { padding: 8px 12px; }
+.cell-place {
+  flex: none;
+  width: 160px;
+  padding: 5px 12px;
+  line-height: 18px;
+  color: var(--text-muted);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+.cell-place { max-height: calc(100% - 5px); }
+.cell-place div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cell-box { flex: 1; position: relative; }
+#cell-text {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 5;
+  display: block;
+  width: 100%;
+  height: calc(100% - 5px);
+  max-height: 40vh;
+  padding: 5px 12px 1px;
+  font: inherit;
+  line-height: 18px;
+  color: var(--text);
+  background: var(--surface);
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  overflow: auto;
+  word-break: break-all;
+}
+.cell-grip {
+  position: absolute;
+  inset: auto 0 -3px;
+  z-index: 4;
+  height: 7px;
+  cursor: row-resize;
+}
+.cell-grip:hover, .resizing-rows .cell-grip { background: var(--accent-soft); }
+body.resizing-rows, body.resizing-rows * { cursor: row-resize !important; user-select: none; }
+#cell-text.editing {
+  background: var(--surface-2);
+  box-shadow: 0 0 0 1px var(--accent), 0 6px 16px rgba(0, 0, 0, 0.4);
+}
 
 .statusbar {
   display: flex;

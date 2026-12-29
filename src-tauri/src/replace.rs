@@ -1,6 +1,7 @@
 //! Replacing text in cells. A changed row is rebuilt from its cells, with the
 //! cells that did not change copied byte for byte, and kept in memory as a
-//! `doc::Edits` entry; the file itself is never written to.
+//! `doc::Edits` entry; the file itself is never written to. Typing into one
+//! cell works the same way.
 
 use crate::doc::{self, Document, MAX_RECORD_BYTES};
 use crate::matcher::Matcher;
@@ -197,6 +198,56 @@ fn write_cell(doc: &Document, old_raw: &[u8], value: &[u8], before: &[u8], out: 
     }
     out.push(b'"');
     true
+}
+
+/// The whole text of one cell, to be edited; "" where the row has no such
+/// cell.
+pub fn cell_text(doc: &Document, row: usize, col: usize) -> Result<String, String> {
+    let rec = doc.full_record(row);
+    if rec.len() > MAX_RECORD_BYTES {
+        return Err("the row is too long to edit".into());
+    }
+    let raw = parse::nth_cell(rec, doc.delim(), doc.quote_aware, col).unwrap_or_default();
+    // Bytes that do not decode would come back as U+FFFD.
+    let value = parse::cell_value(raw, doc.quote_aware);
+    let text = doc.enc.decode_without_bom_handling_and_without_replacement(&value);
+    text.map(|t| t.into_owned()).ok_or_else(|| "the cell has broken characters".into())
+}
+
+/// The record of `row` with the cell in column `col` holding `text`. A row
+/// with fewer cells gets empty ones up to it. `old` is the text the user
+/// started from; a cell that holds anything else by now is left alone.
+pub fn set_cell(doc: &Document, row: usize, col: usize, old: &str, text: &str) -> Result<Vec<u8>, String> {
+    if cell_text(doc, row, col)? != old {
+        return Err("the cell has changed".into());
+    }
+    let rec = doc.full_record(row);
+    let spans: Vec<(usize, usize)> = doc.cell_spans(rec).collect();
+    let (s, e) = spans.get(col).copied().unwrap_or((rec.len(), rec.len()));
+    let (value, _, unmappable) = doc.enc.encode(text);
+    if unmappable {
+        return Err(format!("the text does not exist in {}", doc.enc.name()));
+    }
+    let mut before = rec[..s].to_vec();
+    for _ in spans.len()..=col {
+        before.extend_from_slice(doc.delim().bytes());
+    }
+    let mut out = Vec::with_capacity(before.len() + value.len() + rec.len() - e + 2);
+    if !write_cell(doc, &rec[s..e], &value, &before, &mut out) {
+        return Err("the cell cannot hold this text".into());
+    }
+    out.extend_from_slice(&rec[e..]);
+    if out.len() > MAX_RECORD_BYTES {
+        return Err("the row is too long to edit".into());
+    }
+    // Quotes that are broken elsewhere in the row could swallow the cell.
+    let written = parse::nth_cell(&out, doc.delim(), doc.quote_aware, col);
+    let intact = written.is_some_and(|raw| parse::cell_value(raw, doc.quote_aware) == value)
+        && doc.cell_spans(&out).count() == spans.len().max(col + 1);
+    if !intact {
+        return Err("the cell cannot hold this text".into());
+    }
+    Ok(out)
 }
 
 /// What a replace would do, and the rows it would change.
@@ -548,5 +599,68 @@ mod tests {
         let (doc, _) = apply(&doc, &spec("Daegu", "a\tb"));
         save::save(&doc, &out, doc.row_count(), |i| i, &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "name\tcity\r\nkim\t\"a\tb\"\r\nlee\tBusan\r\n");
+    }
+
+    /// Row `row` as in the file after its cell `col` is set to `text`.
+    fn edited(doc: &Document, row: usize, col: usize, text: &str) -> Result<String, String> {
+        let old = doc.full_cells(row).get(col).cloned().unwrap_or_default();
+        set_cell(doc, row, col, &old, text).map(|rec| text::decode(doc.enc, &rec))
+    }
+
+    #[test]
+    fn typing_into_a_cell_changes_only_that_cell() {
+        let mut tmp = Temp(vec![]);
+        let doc = open(&mut tmp, PEOPLE.as_bytes(), true);
+        assert_eq!(edited(&doc, 1, 1, "Busan").unwrap(), "kim,Busan,\"a, b\"");
+        assert_eq!(edited(&doc, 1, 1, "").unwrap(), "kim,,\"a, b\"");
+        assert_eq!(edited(&doc, 1, 1, "x, \"y\"\r\nz").unwrap(), "kim,\"x, \"\"y\"\"\r\nz\",\"a, b\"");
+        assert_eq!(edited(&doc, 1, 2, "c").unwrap(), "kim,Seoul,\"c\"");
+        assert_eq!(edited(&doc, 2, 0, "\"").unwrap(), "\"\"\"\",seoul,\"say \"\"hi\"\"\"");
+        assert!(set_cell(&doc, 1, 1, "other", "Busan").unwrap_err().contains("has changed"));
+    }
+
+    #[test]
+    fn typing_past_the_end_of_a_short_row_fills_it_up() {
+        let mut tmp = Temp(vec![]);
+        let doc = open(&mut tmp, b"a,b,c\n1\n\n1,\"open\n", true);
+        assert_eq!(edited(&doc, 1, 2, "x").unwrap(), "1,,x");
+        assert_eq!(edited(&doc, 2, 1, "x").unwrap(), ",x");
+        // The new cell would end up inside the quote that is never closed.
+        assert!(edited(&doc, 3, 2, "x").is_err());
+    }
+
+    #[test]
+    fn a_cell_is_left_alone_when_the_text_cannot_be_written() {
+        let mut tmp = Temp(vec![]);
+        let plain = open(&mut tmp, PEOPLE.as_bytes(), false);
+        assert_eq!(edited(&plain, 1, 1, "\"q").unwrap(), "kim,\"q,\"a, b\"");
+        assert!(edited(&plain, 1, 1, "a,b").unwrap_err().contains("cannot hold"));
+        assert!(edited(&plain, 1, 1, "a\nb").unwrap_err().contains("cannot hold"));
+
+        let mut bytes = "이름,도시\n김,".as_bytes().to_vec();
+        bytes = EUC_KR.encode(std::str::from_utf8(&bytes).unwrap()).0.into_owned();
+        bytes.extend_from_slice(b"\xff\n");
+        let korean = open(&mut tmp, &bytes, true);
+        assert_eq!(korean.enc, EUC_KR);
+        assert_eq!(edited(&korean, 1, 0, "박").unwrap(), format!("박,{}", text::decode(EUC_KR, b"\xff")));
+        assert!(edited(&korean, 1, 0, "\u{1F600}").unwrap_err().contains("does not exist"));
+        assert!(edited(&korean, 1, 1, "x").unwrap_err().contains("broken"));
+
+        let long = format!("a,b\n1,{}\n", "x".repeat(MAX_RECORD_BYTES));
+        let long = open(&mut tmp, long.as_bytes(), false);
+        assert!(edited(&long, 1, 0, "2").unwrap_err().contains("too long"));
+    }
+
+    #[test]
+    fn a_typed_cell_is_saved_and_can_be_undone() {
+        let mut tmp = Temp(vec![]);
+        let doc = open(&mut tmp, PEOPLE.as_bytes(), true);
+        let rec = set_cell(&doc, 3, 1, "Busan", "부산").unwrap();
+        let (edits, step) = commit(doc.edits(), vec![(3, rec.into())], 1);
+        let new = doc.with_edits(edits);
+        assert_eq!(cells(&new)[3], ["park", "부산", "seoul"]);
+        let old = new.with_edits(undo(new.edits(), step, 2));
+        assert_eq!(cells(&old), cells(&doc));
+        assert_eq!(old.edits().bytes, 0);
     }
 }

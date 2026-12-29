@@ -336,16 +336,8 @@ function select(d, col, row = d >= 0 ? getRow(source(d)) : null) {
   state.selRow = row;
   state.activeCol = col;
   if (col >= 0) state.selCol = -1;
-  paintInspector();
+  paintCell();
   scheduleRender();
-}
-
-// The bottom panel: the selected cell in full, or the selected column.
-function paintInspector() {
-  const { selRow: row, activeCol: c, selCol } = state;
-  $("inspector").textContent = row && c >= 0
-    ? tr("inspectCell", { row: rowNumber(row.id), col: columnLabel(c), value: row.cells[c] ?? "" })
-    : selCol >= 0 ? tr("columnSelected", { col: columnLabel(selCol) }) : "";
 }
 
 // Header click: selects the whole column and makes it the filter target.
@@ -446,4 +438,8 @@ function rowTarget(e) {
 viewport.addEventListener("click", (e) => {
   const hit = rowTarget(e);
   if (hit) select(hit.d, hit.col);
+});
+viewport.addEventListener("dblclick", (e) => {
+  const hit = rowTarget(e);
+  if (hit && hit.col >= 0) cellInput.focus();
 });

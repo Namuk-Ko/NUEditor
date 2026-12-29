@@ -14,7 +14,8 @@ const rNote = (text, isError = false) => {
   $("r-note").classList.toggle("error", isError);
 };
 
-function openReplaceDialog() {
+async function openReplaceDialog() {
+  if (!(await confirmCell())) return;
   if (replaceDialog.open || saveDialog.open || state.id === null || state.totalRows === 0) return;
   if (state.applying) { setMessage(tr("replaceWhileApplying"), true); return; }
   const t = (rTarget = state);
@@ -138,15 +139,22 @@ function afterEdit(t, message) {
 }
 
 async function undoReplace() {
+  if (!(await confirmCell())) return;
   const t = state;
   if (t.id === null || t.edits.undo === 0 || t.applying || rBusy || undoing) return;
-  const gen = t.gen;
   undoing = true;
+  cellSaved = runUndo(t).then(() => true); // an edit started now waits for it
+}
+
+async function runUndo(t) {
+  const gen = t.gen;
   try {
     const r = await invoke("undo", { tab: t.id });
     if (gen !== t.gen) return;
     t.edits = { undo: r.undo, dirty: r.dirty };
-    afterEdit(t, tr("undone", { rows: rowsText(r.rows) }));
+    const row = r.row && rowNumber(r.row.id, t);
+    if (r.row) showRow(t, r.row, row > 0 ? tr("undoneRow", { row }) : tr("undone", { rows: rowsText(1) }));
+    else afterEdit(t, tr("undone", { rows: rowsText(r.rows) }));
   } catch (e) {
     if (gen === t.gen) setMessage(errorText(e), true, t);
   } finally {
@@ -194,9 +202,14 @@ $("discard-ok").addEventListener("click", () => $("discard-dialog").close("ok"))
 $("discard-cancel").addEventListener("click", () => $("discard-dialog").close(""));
 
 // True if tab `t` may lose its changes, asking first if it has any.
-const mayDiscard = async (t, key, params = {}) => !t.edits.dirty || confirmDiscard(tr(key, params));
+async function mayDiscard(t, key, params = {}) {
+  if (!(await confirmCell())) return false;
+  return !t.edits.dirty || confirmDiscard(tr(key, params));
+}
 
-// Closing the window with unsaved changes comes here instead.
+// Closing the window with unsaved changes, or while typing into a cell, comes
+// here instead.
 listen("close-requested", async () => {
-  if (await confirmDiscard(tr("discardQuit"))) invoke("quit");
+  if (!(await confirmCell())) return;
+  if (!(await invoke("has_unsaved")) || await confirmDiscard(tr("discardQuit"))) invoke("quit");
 });
