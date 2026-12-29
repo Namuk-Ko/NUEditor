@@ -8,24 +8,31 @@
 </head>
 <body>
   <header class="toolbar">
-    <button id="btn-open" data-t="open" data-t-title="open.tip"></button>
-    <button id="btn-save" data-t="saveAs" data-t-title="saveAs.tip"></button>
-    <button id="btn-replace" data-t="replace" data-t-title="replace.tip"></button>
-    <button id="btn-undo" data-t="undo" data-t-title="undo.tip"></button>
-    <label class="check"><input type="checkbox" id="opt-header" checked /> <span data-t="header"></span></label>
-    <label class="check"><input type="checkbox" id="opt-quote" checked /> <span data-t="quote"></span></label>
-    <label class="check"><span data-t="delimiter"></span>
-      <select id="opt-delim" data-t-title="delimiter.tip"></select>
-    </label>
-    <input id="delim-custom" type="text" maxlength="16" spellcheck="false" hidden
-      data-t-placeholder="delimCustom.ph" data-t-title="delimCustom.tip" data-t-aria-label="delimCustom.aria" />
-    <div class="spacer"></div>
-    <input id="goto" type="number" min="1" data-t-placeholder="goto.ph" />
-    <input id="search" type="search" data-t-placeholder="search.ph" />
-    <label class="check"><input type="checkbox" id="search-case" /> <span data-t="matchCase"></span></label>
-    <label class="check" data-t-title="searchRegex.tip"><input type="checkbox" id="search-regex" /> <span data-t="op.regex"></span></label>
-    <button id="btn-prev" data-t="prev" data-t-title="prev.tip"></button>
-    <button id="btn-find" data-t="next" data-t-title="next.tip"></button>
+    <div class="group">
+      <button id="btn-open" class="icon-btn" data-t-title="open.tip" data-t-aria-label="open"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 12.7V3.8a1 1 0 0 1 1-1h3.1l1.6 1.8h4.7a1 1 0 0 1 1 1v1.3M1.8 12.7l1.9-5a1 1 0 0 1 .9-.7h9.1a.7.7 0 0 1 .7 1l-1.6 4.1a1 1 0 0 1-.9.6z" /></svg></button>
+      <button id="btn-save" class="icon-btn" data-t-title="saveAs.tip" data-t-aria-label="saveAs"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h7.8l2.7 2.7V12.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 .5-1zM5 2.5v3.2h5V2.5M4.8 13.5V9h6.4v4.5" /></svg></button>
+      <button id="btn-undo" class="icon-btn" data-t-title="undo.tip" data-t-aria-label="undo"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 2.8 2.6 5.8l3 3M2.8 5.8h6.4a3.7 3.7 0 0 1 0 7.4H5.4" /></svg></button>
+    </div>
+    <div class="group read">
+      <label class="check"><input type="checkbox" id="opt-header" checked /> <span data-t="header"></span></label>
+      <label class="check"><input type="checkbox" id="opt-quote" checked /> <span data-t="quote"></span></label>
+      <label class="check"><span data-t="delimiter"></span>
+        <select id="opt-delim" data-t-title="delimiter.tip"></select>
+      </label>
+      <input id="delim-custom" type="text" maxlength="16" spellcheck="false" hidden
+        data-t-placeholder="delimCustom.ph" data-t-title="delimCustom.tip" data-t-aria-label="delimCustom.aria" />
+    </div>
+    <div class="group find">
+      <input id="goto" type="number" min="1" data-t-placeholder="goto.ph" />
+      <div class="field">
+        <input id="search" type="search" data-t-placeholder="search.ph" data-t-title="search.tip" />
+        <label class="toggle" data-t-title="matchCase"><input type="checkbox" id="search-case" data-t-aria-label="matchCase" /><span>Aa</span></label>
+        <label class="toggle" data-t-title="searchRegex.tip"><input type="checkbox" id="search-regex" data-t-aria-label="op.regex" /><span>.*</span></label>
+      </div>
+      <button id="btn-prev" class="icon-btn" data-t-title="prev.tip" data-t-aria-label="prev"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.8 9.8 8 5.6l4.2 4.2" /></svg></button>
+      <button id="btn-find" class="icon-btn" data-t-title="next.tip" data-t-aria-label="next"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.8 6.2 8 10.4l4.2-4.2" /></svg></button>
+      <button id="btn-replace" class="icon-btn" data-t-title="replace.tip" data-t-aria-label="replace"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.2h10M10 2.7l2.5 2.5L10 7.7M13.5 10.8h-10M6 8.3l-2.5 2.5L6 13.3" /></svg></button>
+    </div>
   </header>
   <nav id="tabs" class="tabs" data-t-aria-label="tabs.aria"></nav>
   <div class="filter-bar" id="filter-bar">
@@ -48,12 +55,14 @@
           <option value="lt">&lt;</option>
           <option value="le">&lt;=</option>
         </select>
-        <input class="f-value" type="text" spellcheck="false" data-t-placeholder="filter.ph" />
-        <label class="check f-case-label"><input type="checkbox" class="f-case" /> <span data-t="matchCase"></span></label>
-        <button class="f-remove" data-t="removeCondition" data-t-title="removeCondition.tip"></button>
+        <div class="field">
+          <input class="f-value" type="text" spellcheck="false" data-t-placeholder="filter.ph" />
+          <label class="toggle f-case-label" data-t-title="matchCase"><input type="checkbox" class="f-case" data-t-aria-label="matchCase" /><span>Aa</span></label>
+        </div>
+        <button class="icon-btn f-remove" data-t-title="removeCondition.tip" data-t-aria-label="removeCondition"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg></button>
       </div>
     </template>
-    <button id="btn-add" data-t="addCondition" data-t-title="addCondition.tip"></button>
+    <button id="btn-add" class="icon-btn" data-t-title="addCondition.tip" data-t-aria-label="addCondition"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" /></svg></button>
     <button id="btn-apply" data-t="apply" data-t-title="apply.tip"></button>
     <button id="btn-clear" data-t="clear" data-t-title="clear.tip"></button>
     <span class="hint" data-t="filter.hint"></span>
