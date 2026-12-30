@@ -107,7 +107,7 @@ async function replaceCounted() {
     lockReplace(false);
     replaceDialog.close();
     if (gen !== t.gen) return; // reopened or closed meanwhile
-    t.edits = { undo: r.undo, dirty: r.dirty };
+    takeEdit(t, r);
     const secs = ((info.ms + performance.now() - started) / 1000).toFixed(2);
     afterEdit(t, tr("replaced", { rows: rowsText(info.rows), hits: info.hits, secs }));
   } catch (e) {
@@ -135,31 +135,25 @@ function afterEdit(t, message) {
   clearSelection(t);
   setMessage(message, false, t);
   renderTabs();
-  if (t === state) { paintButtons(); render(); }
+  if (t === state) { hideMenu(); paintButtons(); refreshColumnSelect(); render(); }
 }
 
 async function undoReplace() {
   if (!(await confirmCell())) return;
   const t = state;
-  if (t.id === null || t.edits.undo === 0 || t.applying || rBusy || undoing) return;
-  undoing = true;
-  cellSaved = runUndo(t).then(() => true); // an edit started now waits for it
-}
-
-async function runUndo(t) {
-  const gen = t.gen;
-  try {
+  if (t.edits.undo === 0 || t.applying) return;
+  await changeDocument(t, async (current) => {
     const r = await invoke("undo", { tab: t.id });
-    if (gen !== t.gen) return;
-    t.edits = { undo: r.undo, dirty: r.dirty };
+    if (!current()) return;
+    const columns = r.shape === "columns" ? pasteColumns(t) : 0;
+    takeEdit(t, r);
     const row = r.row && rowNumber(r.row.id, t);
-    if (r.row) showRow(t, r.row, row > 0 ? tr("undoneRow", { row }) : tr("undone", { rows: rowsText(1) }));
-    else afterEdit(t, tr("undone", { rows: rowsText(r.rows) }));
-  } catch (e) {
-    if (gen === t.gen) setMessage(errorText(e), true, t);
-  } finally {
-    undoing = false;
-  }
+    if (r.row) { showRow(t, r.row, row > 0 ? tr("undoneRow", { row }) : tr("undone", { what: rowsText(1) })); return; }
+    const message = tr("undone", { what: columns ? tr("columns", { n: columns }) : rowsText(r.rows) });
+    afterEdit(t, message);
+    // The rows that came back have no place in the result shown.
+    if (r.shape === "rows" && t.view) applyView("refresh", t.sort, t, message);
+  });
 }
 
 function closeReplaceDialog() {

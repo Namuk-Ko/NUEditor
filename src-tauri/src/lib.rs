@@ -6,6 +6,7 @@ pub mod matcher;
 mod parse;
 pub mod replace;
 pub mod save;
+mod shape;
 mod text;
 pub mod view;
 
@@ -15,6 +16,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -48,7 +50,7 @@ struct Job {
     result: Mutex<Option<Result<Arc<Document>, String>>>,
 }
 
-/// The current filter/sort result of a tab, as file rows.
+/// The current filter/sort result of a tab, as row ids.
 #[derive(Default)]
 struct ViewState {
     rows: Option<Arc<Vec<u32>>>,
@@ -81,8 +83,8 @@ struct EditState {
 impl EditState {
     /// Whether there are changes no saved file has.
     fn dirty(&self, doc: &Document) -> bool {
-        // Without changed rows the tab shows the file itself.
-        !doc.edits().rows.is_empty() && self.saved != Some(doc.edits().version)
+        // Without changes the tab shows the file itself.
+        !doc.edits().is_empty() && self.saved != Some(doc.edits().version)
     }
 }
 
@@ -326,8 +328,9 @@ fn status(tab: u32, state: State<'_, AppState>) -> Result<Status, String> {
     Ok(s)
 }
 
-/// Rows `[start, start + count)` of the file, or of the tab's filter/sort
-/// result when `view` is true.
+/// Rows `[start, start + count)` of the document, or of the tab's filter/sort
+/// result when `view` is true. The page knows rows by their place in the
+/// document, also in a result.
 #[tauri::command]
 async fn get_rows(
     tab: u32,
@@ -349,7 +352,7 @@ async fn get_rows(
             let end = rows.len().min(start.saturating_add(count));
             let slice = &rows[start.min(end)..end];
             Rows {
-                ids: slice.iter().map(|&i| u64::from(i)).collect(),
+                ids: slice.iter().filter_map(|&i| doc.pos_of(i as usize)).map(|p| p as u64).collect(),
                 rows: doc.rows_at(slice, MAX_CELL_CHARS),
             }
         }
@@ -364,7 +367,7 @@ async fn get_rows(
 }
 
 /// Next match at or after `from_row` (or, with `backward`, the last one
-/// before it), wrapping: a file row, or a view position when `view` is true.
+/// before it), wrapping: a row, or a view position when `view` is true.
 /// With `regex`, `query` is a regular expression tested on each cell.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // each is a separate argument of the call from the UI
@@ -403,13 +406,14 @@ async fn find(
     .map_err(|e| e.to_string())
 }
 
-/// Full text of one file row, for copying (display rows are cut).
+/// Full text of one row, for copying (display rows are cut).
 #[tauri::command]
 async fn get_row_text(tab: u32, row: usize, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let doc = state.tab(tab)?.doc()?;
     if row >= doc.row_count() {
         return Err("row out of range".into());
     }
+    let row = doc.id_at(row);
     if !doc.can_copy(row) {
         return Err("the row is too long to copy".into());
     }
@@ -438,7 +442,7 @@ async fn copy_cells(
     }
     tauri::async_runtime::spawn_blocking(move || match rows {
         Some(rows) => copy::block(&doc, count, |i| rows[start + i] as usize, &cols, rest, MAX_COPY_TEXT),
-        None => copy::block(&doc, count, |i| start + i, &cols, rest, MAX_COPY_TEXT),
+        None => copy::block(&doc, count, |i| doc.id_at(start + i), &cols, rest, MAX_COPY_TEXT),
     })
     .await
     .map_err(|e| e.to_string())?
@@ -464,7 +468,7 @@ async fn apply_view(
         let _reset = PhaseReset(&t.phase);
         let started = Instant::now();
         let n = doc.row_count();
-        if n > u32::MAX as usize {
+        if doc.id_end() > u32::MAX as usize {
             return Err("too many rows to filter or sort".into());
         }
         let first = usize::from(header).min(n);
@@ -487,7 +491,7 @@ async fn apply_view(
         };
         let base = match &filtered {
             Some(rows) => rows.clone(),
-            None => Arc::new((first..n).map(|r| r as u32).collect()),
+            None => Arc::new(doc.ids(first..n)),
         };
         let rows = match sort {
             None => base,
@@ -535,11 +539,17 @@ fn cancel_view(tab: u32, state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// Position of file row `row` in the filter/sort result, if it is there.
+/// Position of row `row` in the filter/sort result, if it is there.
 #[tauri::command]
-async fn locate(tab: u32, row: u32, state: State<'_, AppState>) -> Result<Option<usize>, String> {
-    let rows = lock(&state.tab(tab)?.view).rows.clone().ok_or("no filter is active")?;
-    tauri::async_runtime::spawn_blocking(move || rows.par_iter().position_any(|&r| r == row))
+async fn locate(tab: u32, row: usize, state: State<'_, AppState>) -> Result<Option<usize>, String> {
+    let t = state.tab(tab)?;
+    let doc = t.doc()?;
+    let rows = view_rows(&t, true)?.ok_or("no filter is active")?;
+    if row >= doc.row_count() {
+        return Err("row out of range".into());
+    }
+    let id = doc.id_at(row);
+    tauri::async_runtime::spawn_blocking(move || rows.par_iter().position_any(|&r| r as usize == id))
         .await
         .map_err(|e| e.to_string())
 }
@@ -579,6 +589,13 @@ struct EditInfo {
     dirty: bool,
     /// The row as it is now, if only one was changed.
     row: Option<RowNow>,
+    /// "rows" or "columns" if some were deleted or brought back, else "".
+    shape: &'static str,
+    /// Rows in the document, and in the filter/sort result if there is one.
+    total: usize,
+    shown: Option<usize>,
+    /// The first row, which can be another one now.
+    first: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -587,9 +604,19 @@ struct RowNow {
     cells: Vec<String>,
 }
 
-fn edit_info(e: &EditState, doc: &Document, rows: usize, one: Option<usize>) -> EditInfo {
-    let row = one.map(|id| RowNow { id, cells: doc.rows(id, 1, MAX_CELL_CHARS).pop().unwrap_or_default() });
-    EditInfo { rows, undo: e.undo.len(), dirty: e.dirty(doc), row }
+/// `one` is the place of the only row changed.
+fn edit_info(t: &Tab, e: &EditState, doc: &Document, rows: usize, one: Option<usize>) -> EditInfo {
+    let cells = |pos| doc.rows(pos, 1, MAX_CELL_CHARS).pop().unwrap_or_default();
+    EditInfo {
+        rows,
+        undo: e.undo.len(),
+        dirty: e.dirty(doc),
+        row: one.map(|id| RowNow { id, cells: cells(id) }),
+        shape: "",
+        total: doc.row_count(),
+        shown: lock(&t.view).rows.as_ref().map(|r| r.len()),
+        first: cells(0),
+    }
 }
 
 /// The filter/sort result if `view` is true.
@@ -599,9 +626,13 @@ fn view_rows(t: &Tab, view: bool) -> Result<Option<Arc<Vec<u32>>>, String> {
 
 /// Makes `doc` the tab's document. A filter or sort still running read the
 /// old rows, so it is stopped, and the kept filter result is dropped. The rows
-/// shown stay as they are until the next filter or sort.
-fn publish(t: &Tab, doc: Arc<Document>) {
+/// shown stay as they are until the next filter or sort, less those in `gone`,
+/// a stretch of that result.
+fn publish(t: &Tab, doc: Arc<Document>, gone: Option<Range<usize>>) {
     let mut v = lock(&t.view);
+    if let (Some(rows), Some(gone)) = (&v.rows, gone) {
+        v.rows = Some(Arc::new([&rows[..gone.start], &rows[gone.end..]].concat()));
+    }
     // The document first: work that starts after the bump must find it.
     *lock(&t.job.result) = Some(Ok(doc));
     t.epoch.fetch_add(1, Relaxed);
@@ -637,7 +668,7 @@ async fn replace_preview(
         t.total.store(rows.as_ref().map_or(n - first, |v| v.len()) as u64, Relaxed);
         let p = std::panic::catch_unwind(AssertUnwindSafe(|| match &rows {
             Some(v) => replace::preview(&doc, &r, v.len(), |i| v[i] as usize, budget, &t.done, &cancelled),
-            None => replace::preview(&doc, &r, n - first, |i| i + first, budget, &t.done, &cancelled),
+            None => replace::preview(&doc, &r, n - first, |i| doc.id_at(i + first), budget, &t.done, &cancelled),
         }))
         .unwrap_or_else(|_| Err("internal error while replacing".into()))?;
         let info = PreviewInfo {
@@ -688,14 +719,80 @@ async fn replace(
             .ok_or("count the changes again")?;
         let changed = p.changes.len();
         if changed == 0 {
-            return Ok(edit_info(&e, &doc, 0, None));
+            return Ok(edit_info(&t, &e, &doc, 0, None));
         }
-        let (next, step) = replace::commit(doc.edits(), p.changes, EDIT_VERSION.fetch_add(1, Relaxed));
-        e.held += replace::step_bytes(&step);
-        e.undo.push(step);
-        let doc = Arc::new(doc.with_edits(next));
-        publish(&t, doc.clone());
-        Ok(edit_info(&e, &doc, changed, None))
+        let doc = change(&t, &mut e, &doc, replace::commit(doc.edits(), p.changes, next_version()), None);
+        Ok(edit_info(&t, &e, &doc, changed, None))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn next_version() -> u64 {
+    EDIT_VERSION.fetch_add(1, Relaxed)
+}
+
+/// Makes a change the tab's document and keeps the step that undoes it.
+fn change(
+    t: &Tab,
+    e: &mut EditState,
+    doc: &Document,
+    (next, step): (doc::Edits, replace::Step),
+    gone: Option<Range<usize>>,
+) -> Arc<Document> {
+    e.pending = None;
+    e.held += replace::step_bytes(&step);
+    e.undo.push(step);
+    let doc = Arc::new(doc.with_edits(next));
+    publish(t, doc.clone(), gone);
+    doc
+}
+
+/// Deletes rows `[start, start + count)`, as in `get_rows`.
+#[tauri::command]
+async fn delete_rows(
+    tab: u32,
+    start: usize,
+    count: usize,
+    view: bool,
+    state: State<'_, AppState>,
+) -> Result<EditInfo, String> {
+    let t = state.tab(tab)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut e = lock(&t.edit);
+        let doc = t.doc()?;
+        let rows = view_rows(&t, view)?;
+        let total = rows.as_ref().map_or(doc.row_count(), |r| r.len());
+        let end = start.checked_add(count).filter(|&end| count > 0 && end <= total).ok_or("row out of range")?;
+        let gone = match rows {
+            None => std::iter::once(start..end).collect(),
+            Some(rows) => {
+                let mut places: Vec<usize> =
+                    rows[start..end].par_iter().filter_map(|&r| doc.pos_of(r as usize)).collect();
+                places.par_sort_unstable();
+                places.chunk_by(|a, b| a + 1 == *b).map(|run| run[0]..run[0] + run.len()).collect::<Vec<_>>()
+            }
+        };
+        let budget = MAX_EDIT_BYTES.saturating_sub(doc.edits().row_bytes() + e.held);
+        let step = replace::delete_rows(&doc, &gone, budget, next_version())?;
+        let doc = change(&t, &mut e, &doc, step, view.then_some(start..end));
+        Ok(EditInfo { shape: "rows", ..edit_info(&t, &e, &doc, count, None) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Deletes the columns `cols` from every row.
+#[tauri::command]
+async fn delete_columns(tab: u32, mut cols: Vec<usize>, state: State<'_, AppState>) -> Result<EditInfo, String> {
+    let t = state.tab(tab)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut e = lock(&t.edit);
+        let doc = t.doc()?;
+        cols.sort_unstable();
+        cols.dedup();
+        let doc = change(&t, &mut e, &doc, replace::delete_columns(&doc, &cols, next_version()), None);
+        Ok(EditInfo { shape: "columns", ..edit_info(&t, &e, &doc, 0, None) })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -708,7 +805,7 @@ async fn get_cell(tab: u32, row: usize, col: usize, state: State<'_, AppState>) 
     if row >= doc.row_count() {
         return Err("row out of range".into());
     }
-    replace::cell_text(&doc, row, col)
+    replace::cell_text(&doc, doc.id_at(row), col)
 }
 
 /// Puts `text` in one cell, which held `old`.
@@ -728,17 +825,13 @@ async fn set_cell(
         if row >= doc.row_count() {
             return Err("row out of range".into());
         }
-        let rec = replace::set_cell(&doc, row, col, &old, &text)?;
+        let id = doc.id_at(row);
+        let rec = replace::set_cell(&doc, id, col, &old, &text)?;
         if doc.edits().bytes + e.held + doc::entry_bytes(&rec) > MAX_EDIT_BYTES {
             return Err("too many changes to keep in memory".into());
         }
-        e.pending = None;
-        let (next, step) = replace::commit(doc.edits(), vec![(row, rec.into())], EDIT_VERSION.fetch_add(1, Relaxed));
-        e.held += replace::step_bytes(&step);
-        e.undo.push(step);
-        let doc = Arc::new(doc.with_edits(next));
-        publish(&t, doc.clone());
-        Ok(edit_info(&e, &doc, 1, Some(row)))
+        let doc = change(&t, &mut e, &doc, replace::commit(doc.edits(), vec![(id, rec.into())], next_version()), None);
+        Ok(edit_info(&t, &e, &doc, 1, Some(row)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -758,7 +851,7 @@ fn drop_count(tab: u32, state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// Undoes the last replace.
+/// Undoes the last change.
 #[tauri::command]
 async fn undo(tab: u32, state: State<'_, AppState>) -> Result<EditInfo, String> {
     let t = state.tab(tab)?;
@@ -768,12 +861,18 @@ async fn undo(tab: u32, state: State<'_, AppState>) -> Result<EditInfo, String> 
         let step = e.undo.pop().ok_or("nothing to undo")?;
         e.held -= replace::step_bytes(&step);
         e.pending = None;
-        let rows = step.len();
-        let one = if rows == 1 { Some(step[0].0) } else { None };
-        let next = replace::undo(doc.edits(), step, EDIT_VERSION.fetch_add(1, Relaxed));
-        let doc = Arc::new(doc.with_edits(next));
-        publish(&t, doc.clone());
-        Ok(edit_info(&e, &doc, rows, one))
+        let one = if let [(id, _)] = step.rows[..] { doc.pos_of(id) } else { None };
+        let changed = step.rows.len();
+        let shape = match step.shape {
+            replace::Reshape::None => "",
+            replace::Reshape::Rows(_) => "rows",
+            replace::Reshape::Columns(_) => "columns",
+        };
+        let before = doc.row_count();
+        let doc = Arc::new(doc.with_edits(replace::undo(&doc, step, next_version())));
+        publish(&t, doc.clone(), None);
+        let back = doc.row_count().abs_diff(before);
+        Ok(EditInfo { shape, ..edit_info(&t, &e, &doc, changed.max(back), one) })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -937,12 +1036,12 @@ async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> 
             delimiter: &request.delimiter,
             target: request.encoding,
             allow_lossy: request.allow_lossy,
-            replace: replacer.as_ref().map(|r| (r, (head == 1).then_some(0))),
+            replace: replacer.as_ref().map(|r| (r, (head == 1).then(|| doc.id_at(0)))),
         };
         let o = std::panic::catch_unwind(AssertUnwindSafe(|| match &rows {
-            None => save::save(&doc, &request.path, doc.row_count(), |i| i, &options, &t.save_done, &t.save_cancel),
+            None => save::save(&doc, &request.path, doc.row_count(), |i| doc.id_at(i), &options, &t.save_done, &t.save_cancel),
             Some(v) => {
-                let row_at = |i: usize| if i < head { 0 } else { v[i - head] as usize };
+                let row_at = |i: usize| if i < head { doc.id_at(0) } else { v[i - head] as usize };
                 save::save(&doc, &request.path, v.len() + head, row_at, &options, &t.save_done, &t.save_cancel)
             }
         }))
@@ -957,7 +1056,7 @@ async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> 
             saved: o.saved,
             rows: o.rows,
             lossy_rows: o.lossy_rows,
-            first_lossy: o.first_lossy,
+            first_lossy: o.first_lossy.and_then(|id| doc.pos_of(id as usize)).map(|p| p as u64),
             ms: started.elapsed().as_millis(),
             dirty,
         })
@@ -1013,6 +1112,8 @@ pub fn run() {
             replace,
             get_cell,
             set_cell,
+            delete_rows,
+            delete_columns,
             set_typing,
             has_unsaved,
             drop_count,

@@ -48,7 +48,7 @@ viewport.addEventListener("scroll", hideMenu, { passive: true });
 // ---------- actions ----------
 
 function setSort(c, desc) {
-  if (state.totalRows === 0 || state.applying) return;
+  if (state.totalRows === 0 || state.applying || undoing) return;
   const prev = state.sort;
   state.sort = c === null ? null : { col: c, desc };
   applyView("sort", prev);
@@ -183,16 +183,25 @@ function headerMenu(c, x, y) {
     { label: tr("moveRight"), action: () => moveColumn(c, 1), disabled: pos >= shown.length - 1 },
     { label: tr("hideColumn"), action: () => hideColumns(cols), disabled: cols.length >= shown.length },
     { label: tr("showHidden", { n: hiddenCount }), action: showAllColumns, disabled: hiddenCount === 0 },
+    "-",
+    { label: tr("deleteColumns", { columns: tr("columns", { n: cols.length }) }), hint: "Ctrl+-", action: () => deleteColumns(cols), disabled: busy || cols.length >= shown.length },
   ]);
 }
 
 function cellMenu(d, c, x, y) {
   const frozen = state.frozenRows > 0 || state.lay.frozen.length > 0;
-  const { kind } = selection();
+  const sel = selection();
+  const { kind } = sel;
+  const rows = rowsText(sel.to - sel.from + 1);
+  const columns = tr("columns", { n: sel.cols.length });
+  const all = sel.cols.length >= state.lay.shown.length;
   showMenu(x, y, [
     { label: tr("copyCell"), hint: "Ctrl+C", action: () => copySelection(), disabled: kind === "rows" },
     { label: tr("copyRow"), hint: "Ctrl+Shift+C", action: () => copySelection({ wholeRows: true }), disabled: kind === "cols" },
     { label: tr("copyWithNames"), action: () => copySelection({ names: true }) },
+    "-",
+    { label: tr("deleteRows", { rows }), hint: kind === "rows" ? "Ctrl+-" : "", action: deleteRows, disabled: state.applying || (kind === "cols" && !all) },
+    { label: tr("deleteColumns", { columns }), hint: kind === "cols" ? "Ctrl+-" : "", action: () => deleteColumns(), disabled: state.applying || all },
     "-",
     { label: tr("freezeRowsHere"), action: () => freezeRows(d + 1) },
     { label: tr("freezePanes"), action: () => freezePanes(d, c), disabled: c < 0 },

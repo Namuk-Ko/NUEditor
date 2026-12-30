@@ -6,6 +6,7 @@
 use crate::doc::{self, Document, MAX_RECORD_BYTES};
 use crate::matcher::Matcher;
 use crate::parse;
+use crate::shape::{Columns, Order, Part, Shape};
 use encoding_rs::{Encoding, UTF_8};
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -203,11 +204,11 @@ fn write_cell(doc: &Document, old_raw: &[u8], value: &[u8], before: &[u8], out: 
 /// The whole text of one cell, to be edited; "" where the row has no such
 /// cell.
 pub fn cell_text(doc: &Document, row: usize, col: usize) -> Result<String, String> {
-    let rec = doc.full_record(row);
-    if rec.len() > MAX_RECORD_BYTES {
+    if doc.is_long(row) {
         return Err("the row is too long to edit".into());
     }
-    let raw = parse::nth_cell(rec, doc.delim(), doc.quote_aware, col).unwrap_or_default();
+    let rec = doc.full_record(row);
+    let raw = parse::nth_cell(&rec, doc.delim(), doc.quote_aware, col).unwrap_or_default();
     // Bytes that do not decode would come back as U+FFFD.
     let value = parse::cell_value(raw, doc.quote_aware);
     let text = doc.enc.decode_without_bom_handling_and_without_replacement(&value);
@@ -222,7 +223,7 @@ pub fn set_cell(doc: &Document, row: usize, col: usize, old: &str, text: &str) -
         return Err("the cell has changed".into());
     }
     let rec = doc.full_record(row);
-    let spans: Vec<(usize, usize)> = doc.cell_spans(rec).collect();
+    let spans: Vec<(usize, usize)> = doc.cell_spans(&rec).collect();
     let (s, e) = spans.get(col).copied().unwrap_or((rec.len(), rec.len()));
     let (value, _, unmappable) = doc.enc.encode(text);
     if unmappable {
@@ -266,7 +267,7 @@ pub struct Preview {
     pub changes: Vec<(usize, Arc<[u8]>)>,
 }
 
-/// Runs `r` over `count` rows, the `i`th being file row `row_at(i)`, and
+/// Runs `r` over `count` rows, the `i`th having the id `row_at(i)`, and
 /// keeps the changed rows while they fit in `budget` bytes.
 pub fn preview<R>(
     doc: &Document,
@@ -292,11 +293,11 @@ where
             .into_par_iter()
             .filter_map(|i| {
                 let row = row_at(i);
-                if doc.full_record(row).len() > MAX_RECORD_BYTES {
+                if doc.is_long(row) {
                     // The cut record tells whether there is a match in reach.
-                    return r.rewrite(doc, doc.record(row)).map(|_| (row, None));
+                    return r.rewrite(doc, &doc.record(row)).map(|_| (row, None));
                 }
-                r.rewrite(doc, doc.full_record(row)).map(|c| (row, Some(c)))
+                r.rewrite(doc, &doc.full_record(row)).map(|c| (row, Some(c)))
             })
             .collect();
         for (row, change) in found {
@@ -328,49 +329,117 @@ where
     Ok(p)
 }
 
-/// One step that can be undone: each row it changed, with what the row was
-/// before (None: the row as in the file).
-pub type Step = Vec<(usize, Option<Arc<[u8]>>)>;
+/// One step that can be undone.
+#[derive(Default)]
+pub(crate) struct Step {
+    /// Each row it changed, with what the row was before (None: as in the file).
+    pub rows: Vec<(usize, Option<doc::Row>)>,
+    pub shape: Reshape,
+}
+
+/// What undoes a change of the rows or columns there are.
+#[derive(Default)]
+pub(crate) enum Reshape {
+    #[default]
+    None,
+    /// Rows to put back.
+    Rows(Vec<Part>),
+    /// The columns before.
+    Columns(Option<Arc<Columns>>),
+}
 
 /// Puts `changes` into a copy of `edits`. Returns the new edits and the step
 /// that undoes them.
 pub(crate) fn commit(edits: &doc::Edits, changes: Vec<(usize, Arc<[u8]>)>, version: u64) -> (doc::Edits, Step) {
     let mut next = edits.clone();
-    let mut step = Vec::with_capacity(changes.len());
+    let mut rows = Vec::with_capacity(changes.len());
+    let layout = edits.layout();
     for (row, rec) in changes {
         next.bytes += doc::entry_bytes(&rec);
-        let old = next.rows.insert(row, rec);
+        let old = next.rows.insert(row, doc::Row { rec, layout });
         if let Some(o) = &old {
-            next.bytes -= doc::entry_bytes(o);
+            next.bytes -= doc::entry_bytes(&o.rec);
         }
-        step.push((row, old));
+        rows.push((row, old));
     }
     next.version = version;
-    (next, step)
+    (next, Step { rows, shape: Reshape::None })
 }
 
-/// Undoes `step` on a copy of `edits`.
-pub(crate) fn undo(edits: &doc::Edits, step: Step, version: u64) -> doc::Edits {
+/// The rows of `doc` as an `Order`, also if they are those of the file.
+fn order_of(doc: &Document) -> Arc<Order> {
+    doc.edits().shape.order.clone().unwrap_or_else(|| Arc::new(Order::all(doc.id_end())))
+}
+
+/// `edits` with another shape.
+fn reshaped(edits: &doc::Edits, shape: Shape, version: u64) -> doc::Edits {
     let mut next = edits.clone();
-    for (row, old) in step.into_iter().rev() {
+    next.bytes = next.bytes + shape.bytes() - edits.shape.bytes();
+    next.shape = shape;
+    next.version = version;
+    next
+}
+
+/// Deletes the rows at the places `gone`, which are in order and apart, if
+/// that takes at most `budget` bytes. Otherwise like `commit`.
+pub(crate) fn delete_rows(
+    doc: &Document,
+    gone: &[std::ops::Range<usize>],
+    budget: usize,
+    version: u64,
+) -> Result<(doc::Edits, Step), String> {
+    let old = order_of(doc);
+    // The new order takes the place of the old one; the step keeps the rest.
+    if old.bytes_after(2 * gone.len()) > budget {
+        return Err("too many changes to keep in memory".into());
+    }
+    let order = Some(Arc::new(old.without(gone)));
+    let shape = Shape { order, cols: doc.edits().shape.cols.clone() };
+    let step = Step { rows: Vec::new(), shape: Reshape::Rows(old.parts(gone)) };
+    Ok((reshaped(doc.edits(), shape, version), step))
+}
+
+/// Deletes the columns `gone`, which are in order, like `commit`.
+pub(crate) fn delete_columns(doc: &Document, gone: &[usize], version: u64) -> (doc::Edits, Step) {
+    let Shape { order, cols: old } = doc.edits().shape.clone();
+    let cols = old.as_ref().map_or_else(|| Columns::all().without(gone), |c| c.without(gone));
+    let step = Step { rows: Vec::new(), shape: Reshape::Columns(old) };
+    (reshaped(doc.edits(), Shape { order, cols: Some(Arc::new(cols)) }, version), step)
+}
+
+/// Undoes `step` on a copy of the changes of `doc`.
+pub(crate) fn undo(doc: &Document, step: Step, version: u64) -> doc::Edits {
+    let edits = doc.edits();
+    let mut next = edits.clone();
+    for (row, old) in step.rows.into_iter().rev() {
         let gone = match old {
-            Some(rec) => {
-                next.bytes += doc::entry_bytes(&rec);
-                next.rows.insert(row, rec)
+            Some(old) => {
+                next.bytes += doc::entry_bytes(&old.rec);
+                next.rows.insert(row, old)
             }
             None => next.rows.remove(&row),
         };
         if let Some(g) = gone {
-            next.bytes -= doc::entry_bytes(&g);
+            next.bytes -= doc::entry_bytes(&g.rec);
         }
+    }
+    let Shape { order, cols } = edits.shape.clone();
+    match step.shape {
+        Reshape::None => {}
+        Reshape::Rows(parts) => {
+            let order = Some(order_of(doc).with(&parts)).filter(|o| !o.is_file(doc.id_end())).map(Arc::new);
+            next = reshaped(&next, Shape { order, cols }, version);
+        }
+        Reshape::Columns(cols) => next = reshaped(&next, Shape { order, cols }, version),
     }
     next.version = version;
     next
 }
 
-/// Memory a step keeps alive: the rows it would bring back.
-pub fn step_bytes(step: &Step) -> usize {
-    step.iter().map(|(_, old)| old.as_ref().map_or(16, |o| doc::entry_bytes(o))).sum()
+/// Memory a step keeps alive: what it would bring back.
+pub(crate) fn step_bytes(step: &Step) -> usize {
+    let rows: usize = step.rows.iter().map(|(_, old)| old.as_ref().map_or(16, |o| doc::entry_bytes(&o.rec))).sum();
+    rows + if let Reshape::Rows(parts) = &step.shape { parts.len() * size_of::<Part>() } else { 0 }
 }
 
 #[cfg(test)]
@@ -437,7 +506,7 @@ mod tests {
         assert_eq!(c[0][1], "seoul city");
         assert_eq!((c[1][1].as_str(), c[2][1].as_str(), c[3][2].as_str()), ("Busan", "Busan", "Busan"));
         // Cells that did not change keep their quotes and bytes.
-        assert_eq!(doc.full_record(2), b"lee,Busan,\"say \"\"hi\"\"\"");
+        assert_eq!(doc.full_record(2)[..], b"lee,Busan,\"say \"\"hi\"\"\""[..]);
     }
 
     #[test]
@@ -459,7 +528,7 @@ mod tests {
         assert_eq!(cells(&doc)[1..3], [vec!["1", "34-12"], vec!["2", "6-5x"]]);
         // A value that gets a delimiter, quote or line break is quoted.
         let (doc, _) = apply(&doc, &spec("34-12", "a,\"b\"\nc"));
-        assert_eq!(doc.full_record(1), b"1,\"a,\"\"b\"\"\nc\"");
+        assert_eq!(doc.full_record(1)[..], b"1,\"a,\"\"b\"\"\nc\""[..]);
         assert_eq!(cells(&doc)[1][1], "a,\"b\"\nc");
         // ${1}x is group 1 then x; $1x would be a group named "1x".
         let s = Spec { regex: true, ..spec(r"^(\d)$", "${1}0") };
@@ -484,7 +553,7 @@ mod tests {
         assert_eq!(doc.enc, EUC_KR);
         let (doc, _) = apply(&doc, &spec("서울", "부산"));
         assert_eq!(cells(&doc)[1..], [vec!["홍길동", "부산"], vec!["김", "부산시"]]);
-        assert_eq!(doc.full_record(1), &text::encode(EUC_KR, "홍길동,부산")[..]);
+        assert_eq!(doc.full_record(1)[..], text::encode(EUC_KR, "홍길동,부산")[..]);
         let err = Replacer::new(EUC_KR, &spec("부산", "\u{1F600}")).err().unwrap();
         assert!(err.starts_with("the replacement does not exist in"));
         assert_eq!(Replacer::new(EUC_KR, &spec("", "x")).err().unwrap(), "nothing to replace");
@@ -555,9 +624,9 @@ mod tests {
         let (doc1, step1) = apply(&doc0, &spec("seoul", "Busan"));
         let (doc2, step2) = apply(&doc1, &spec("busan", "Daegu"));
         assert_eq!(cells(&doc2)[1][1], "Daegu");
-        let doc = doc2.with_edits(undo(doc2.edits(), step2, 10));
+        let doc = doc2.with_edits(undo(&doc2, step2, 10));
         assert_eq!(cells(&doc), cells(&doc1));
-        let doc = doc.with_edits(undo(doc.edits(), step1, 11));
+        let doc = doc.with_edits(undo(&doc, step1, 11));
         assert_eq!(cells(&doc), cells(&doc0));
         assert!(doc.edits().rows.is_empty());
         assert_eq!(doc.edits().bytes, 0);
@@ -599,6 +668,68 @@ mod tests {
         let (doc, _) = apply(&doc, &spec("Daegu", "a\tb"));
         save::save(&doc, &out, doc.row_count(), |i| i, &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "name\tcity\r\nkim\t\"a\tb\"\r\nlee\tBusan\r\n");
+    }
+
+    /// `doc` less the rows at `rows` and the columns `cols`, and the undo step.
+    fn cut(doc: &Document, rows: std::ops::Range<usize>, cols: &[usize]) -> (Document, Step) {
+        let (edits, step) = if cols.is_empty() {
+            delete_rows(doc, &[rows], usize::MAX, 5).unwrap()
+        } else {
+            delete_columns(doc, cols, 5)
+        };
+        (doc.with_edits(edits), step)
+    }
+
+    fn saved(tmp: &mut Temp, doc: &Document, delimiter: &str) -> String {
+        let out = path(tmp);
+        let o = save::Options { delimiter, target: save::Target::Utf8, allow_lossy: false, replace: None };
+        save::save(doc, &out, doc.row_count(), |i| doc.id_at(i), &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+        std::fs::read_to_string(&out).unwrap()
+    }
+
+    #[test]
+    fn deleted_rows_and_columns_are_gone_everywhere() {
+        let mut tmp = Temp(vec![]);
+        let doc = open(&mut tmp, b"title\nk,secret,v\na,x1,needle\nb,needle,2\nc,x3,needle\nd,x4\n", true);
+        let (doc, _) = cut(&doc, 0..1, &[]);
+        let (doc, _) = cut(&doc, 0..0, &[1]);
+        assert_eq!(cells(&doc), [vec!["k", "v"], vec!["a", "needle"], vec!["b", "2"], vec!["c", "needle"], vec!["d"]]);
+        let (doc, _) = cut(&doc, 1..2, &[]);
+        let m = Matcher::new(doc.enc, "needle", false).unwrap();
+        let find: Vec<_> = (0..4).map(|p| (doc.find(&m, p), doc.find_back(&m, p))).collect();
+        assert_eq!(find, [(Some(2), Some(2)); 4]);
+        let x = Matcher::new(doc.enc, "x", false).unwrap();
+        assert_eq!((doc.find(&x, 0), doc.find_back(&x, 0)), (None, None));
+        // Filters and sorts give ids; `c` is still the fifth row of the file.
+        let f = view::Filter { column: None, op: view::Op::Contains, value: "needle".into(), match_case: false };
+        let f = view::Filters { conditions: vec![f], any: false };
+        assert_eq!(view::filter(&doc, 1, &f, &AtomicU64::new(0), &|| false).unwrap(), [4]);
+        let sorted = view::sort(&doc, &doc.ids(1..4), 1, true, &AtomicU64::new(0), &|| false).unwrap();
+        assert_eq!(sorted, [4, 3, 5]);
+        assert_eq!(saved(&mut tmp, &doc, ","), "k,v\nb,2\nc,needle\nd\n");
+        assert_eq!(saved(&mut tmp, &doc, "\t"), "k\tv\nb\t2\nc\tneedle\nd\n");
+    }
+
+    #[test]
+    fn changes_before_and_after_a_deletion_undo_in_turn() {
+        let mut tmp = Temp(vec![]);
+        let doc0 = open(&mut tmp, b"a,b,c\n1,x,3\n4,x,6\n7,8,9\n", true);
+        let (doc1, s1) = apply(&doc0, &spec("x", "y"));
+        let (doc2, s2) = cut(&doc1, 0..0, &[0]);
+        let rec = set_cell(&doc2, 2, 1, "6", "six").unwrap();
+        assert_eq!(rec, b"y,six");
+        let (edits, s3) = commit(doc2.edits(), vec![(2, rec.into())], 9);
+        let doc3 = doc2.with_edits(edits);
+        let (doc4, s4) = cut(&doc3, 1..2, &[]);
+        let (doc5, s5) = cut(&doc4, 0..0, &[0]);
+        assert_eq!(cells(&doc5), [["c"], ["six"], ["9"]]);
+        let mut doc = doc5;
+        for (step, was) in [(s5, &doc4), (s4, &doc3), (s3, &doc2), (s2, &doc1), (s1, &doc0)] {
+            doc = doc.with_edits(undo(&doc, step, 20));
+            assert_eq!(cells(&doc), cells(was));
+        }
+        assert!(doc.edits().is_empty());
+        assert_eq!(doc.edits().bytes, 0);
     }
 
     /// Row `row` as in the file after its cell `col` is set to `text`.
@@ -659,7 +790,7 @@ mod tests {
         let (edits, step) = commit(doc.edits(), vec![(3, rec.into())], 1);
         let new = doc.with_edits(edits);
         assert_eq!(cells(&new)[3], ["park", "부산", "seoul"]);
-        let old = new.with_edits(undo(new.edits(), step, 2));
+        let old = new.with_edits(undo(&new, step, 2));
         assert_eq!(cells(&old), cells(&doc));
         assert_eq!(old.edits().bytes, 0);
     }
