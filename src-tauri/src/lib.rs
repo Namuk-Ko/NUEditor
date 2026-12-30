@@ -87,6 +87,8 @@ impl EditState {
 /// running for the old file can never publish into the new one.
 struct Tab {
     path: PathBuf,
+    /// When the file was last written, as of opening it.
+    modified: Option<std::time::SystemTime>,
     job: Job,
     view: Mutex<ViewState>,
     /// Bumped by every apply, clear and close; work started under an older
@@ -128,6 +130,8 @@ struct AppState {
     quitting: AtomicBool,
     /// Text typed into a cell is not confirmed yet.
     typing: AtomicBool,
+    /// Files the system asked to open that the page has not taken yet.
+    given: Mutex<Vec<String>>,
     /// Saves under way; closing the app waits for them to clean up.
     saving: Arc<AtomicU32>,
 }
@@ -227,9 +231,11 @@ fn open_file(
     tab: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<u32, String> {
-    let total = std::fs::metadata(&path).map_err(|e| format!("cannot open file: {e}"))?.len();
+    let meta = std::fs::metadata(&path).map_err(|e| format!("cannot open file: {e}"))?;
+    let total = meta.len();
     let new = Arc::new(Tab {
         path: PathBuf::from(&path),
+        modified: meta.modified().ok(),
         job: Job {
             total,
             progress: AtomicU64::new(0),
@@ -742,6 +748,47 @@ async fn undo(tab: u32, state: State<'_, AppState>) -> Result<EditInfo, String> 
     .map_err(|e| e.to_string())?
 }
 
+/// Files named on a command line. Paths are relative to `cwd`, and options,
+/// which the app has none of, are skipped.
+fn named_files(args: impl IntoIterator<Item = String>, cwd: &std::path::Path) -> Vec<String> {
+    let files = args.into_iter().skip(1).filter(|a| !a.is_empty() && !a.starts_with('-'));
+    files.map(|a| cwd.join(a).to_string_lossy().into_owned()).collect()
+}
+
+/// Keeps files for the page, which may still be loading, tells it, and brings
+/// the window to the front.
+fn give_files(app: &tauri::AppHandle, files: Vec<String>) {
+    lock(&app.state::<AppState>().given).extend(files);
+    let _ = app.emit("files-given", ());
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// The files given since the last call.
+#[tauri::command]
+fn take_files(state: State<'_, AppState>) -> Vec<String> {
+    std::mem::take(&mut *lock(&state.given))
+}
+
+/// The tab that has this file open, however its path is written. A file that
+/// changed since is not the one the tab shows.
+#[tauri::command]
+async fn tab_of(path: String, state: State<'_, AppState>) -> Result<Option<u32>, String> {
+    let open: Vec<(u32, Arc<Tab>)> = lock(&state.tabs).iter().map(|(id, t)| (*id, t.clone())).collect();
+    let failed = |t: &Tab| matches!(&*lock(&t.job.result), Some(Err(_)));
+    // Names first: a tab on a network drive that went away is slow to ask about.
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let same = |t: &Tab| {
+        name(&t.path) == name(path.as_ref()) && same_file::is_same_file(&t.path, &path).unwrap_or(false)
+    };
+    let unchanged = |t: &Tab| {
+        std::fs::metadata(&t.path).is_ok_and(|m| m.len() == t.job.total && m.modified().ok() == t.modified)
+    };
+    Ok(open.iter().find(|(_, t)| !failed(t) && same(t) && unchanged(t)).map(|(id, _)| *id))
+}
+
 /// Whether a tab has changes no saved file has.
 #[tauri::command]
 async fn has_unsaved(state: State<'_, AppState>) -> Result<bool, String> {
@@ -902,11 +949,19 @@ fn cancel_save(tab: u32, state: State<'_, AppState>) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args = std::env::args_os().map(|a| a.to_string_lossy().into_owned());
+    let given = named_files(args, &std::env::current_dir().unwrap_or_default());
     tauri::Builder::default()
+        // First, so that a second start ends before it does anything else.
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            give_files(app, named_files(args, cwd.as_ref()));
+        }))
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::default())
+        .manage(AppState { given: Mutex::new(given), ..Default::default() })
         .invoke_handler(tauri::generate_handler![
             pick_file,
+            take_files,
+            tab_of,
             open_file,
             close_tab,
             status,
@@ -945,9 +1000,33 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit => {
+                // Stopping a save takes a while. A file opened meanwhile gets
+                // an app of its own instead of this one, which would lose it.
+                tauri_plugin_single_instance::destroy(app);
                 stop_saves(&app.state::<AppState>());
             }
+            // macOS names the files in an event, not on the command line.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let files = urls.iter().filter_map(|u| u.to_file_path().ok());
+                give_files(app, files.map(|p| p.to_string_lossy().into_owned()).collect());
+            }
+            _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_on_the_command_line_are_found_from_its_folder() {
+        let cwd = std::env::temp_dir();
+        let full = cwd.join("b c.csv").to_string_lossy().into_owned();
+        let args = ["app", "a.csv", "--flag", "", &full].map(String::from);
+        assert_eq!(named_files(args, &cwd), [cwd.join("a.csv").to_string_lossy().into_owned(), full]);
+        assert!(named_files(["app".to_string()], &cwd).is_empty());
+    }
 }
