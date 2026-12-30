@@ -1,3 +1,4 @@
+mod copy;
 mod delimiter;
 pub mod doc;
 mod index;
@@ -23,6 +24,8 @@ use tauri_plugin_dialog::DialogExt;
 
 const MAX_CELL_CHARS: usize = 2000;
 const MAX_ROWS_PER_CALL: usize = 2000;
+/// Longest text put on the clipboard at once, in bytes.
+const MAX_COPY_TEXT: usize = 32 << 20;
 /// Memory for changed rows of one tab, the ones undo keeps included. A
 /// larger replace is only possible while saving to a new file.
 const MAX_EDIT_BYTES: usize = 512 << 20;
@@ -411,6 +414,34 @@ async fn get_row_text(tab: u32, row: usize, state: State<'_, AppState>) -> Resul
         return Err("the row is too long to copy".into());
     }
     tauri::async_runtime::spawn_blocking(move || doc.full_cells(row)).await.map_err(|e| e.to_string())
+}
+
+/// Rows `[start, start + count)`, as in `get_rows`, with the cells of `cols`
+/// in full, as tab-separated text. `rest` adds the cells from that column on,
+/// for whole rows: the page knows only the columns of rows it has shown.
+#[tauri::command]
+async fn copy_cells(
+    tab: u32,
+    start: usize,
+    count: usize,
+    cols: Vec<usize>,
+    rest: Option<usize>,
+    view: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let t = state.tab(tab)?;
+    let doc = t.doc()?;
+    let rows = view_rows(&t, view)?;
+    let total = rows.as_ref().map_or(doc.row_count(), |r| r.len());
+    if start.checked_add(count).is_none_or(|end| end > total) {
+        return Err("row out of range".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || match rows {
+        Some(rows) => copy::block(&doc, count, |i| rows[start + i] as usize, &cols, rest, MAX_COPY_TEXT),
+        None => copy::block(&doc, count, |i| start + i, &cols, rest, MAX_COPY_TEXT),
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Filters and/or sorts the tab's file. The last filter result is kept, so a
@@ -968,6 +999,7 @@ pub fn run() {
             get_rows,
             find,
             get_row_text,
+            copy_cells,
             apply_view,
             clear_view,
             cancel_view,

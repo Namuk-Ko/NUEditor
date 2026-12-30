@@ -34,6 +34,7 @@ function blankTab() {
     selected: -1,     // display row index
     selRow: null,     // { id, cells } of the selected row
     activeCol: -1,
+    ext: null,        // { d, c } the other end of the selection, see select.js
     reveal: false,    // scroll to the selection when the tab is shown again
     findGen: 0,       // bumps with every search, so only the last one counts
     selCol: -1,       // column selected by a header click
@@ -131,6 +132,8 @@ function clearSelection(t) {
   t.selected = -1;
   t.selRow = null;
   t.activeCol = -1;
+  t.selCol = -1;
+  t.ext = null;
   t.reveal = false;
   if (t === state) paintCell();
 }
@@ -255,7 +258,7 @@ async function openPath(path, t = null) {
   Object.assign(t, {
     path, totalRows: 0, widths: [], order: [], hidden: new Set(), frozenThrough: -1, frozenRows: 0,
     anchor: null,
-    header: null, selCol: -1, view: null, applied: null, sort: null,
+    header: null, view: null, applied: null, sort: null,
     notice: null, scrollTop: 0, scrollLeft: 0,
   });
   layout(t);
@@ -484,7 +487,7 @@ async function findNext(backward = false) {
     setMessage(`${tr("found", { row })}${notes.length ? ` (${notes.join(", ")})` : ""}`, false, t);
     const found = rows[0] ? { id: ids[0], cells: rows[0] } : null;
     if (t !== state) {
-      Object.assign(t, { selected: d, activeCol: col, selCol: -1, selRow: found, reveal: true });
+      Object.assign(t, { selected: d, activeCol: col, selCol: -1, ext: null, selRow: found, reveal: true });
       return;
     }
     select(d, col, found);
@@ -544,6 +547,8 @@ const ERRORS = [
   [/^no filter is active/, "err.noView"],
   [/^row out of range/, "err.noRow"],
   [/^the row is too long to copy/, "err.rowTooLong"],
+  [/^the clipboard cannot hold/, "err.clipboard"],
+  [/^too much to copy/, "err.tooMuchToCopy"],
   [/^the row is too long to edit/, "err.rowTooLongToEdit"],
   [/^the cell has broken characters/, "err.brokenCell"],
   [/^the cell has changed/, "err.cellChanged"],
@@ -830,12 +835,12 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "F3") { e.preventDefault(); findNext(e.shiftKey); }
   else if (typing()) { /* leave keys to the focused field */ }
   else if (mod && key === "z") { e.preventDefault(); undoReplace(); }
-  // Ctrl+C copies the selected cell unless the user selected text to copy.
-  else if (mod && key === "c" && state.selected >= 0 && window.getSelection().isCollapsed) {
+  // Ctrl+C copies the selection unless the user selected text to copy.
+  else if (mod && key === "c" && selection() && window.getSelection().isCollapsed) {
     e.preventDefault();
-    if (e.shiftKey || state.activeCol < 0) copyRow(state.selected);
-    else copyCell(state.selected, state.activeCol);
+    copySelection({ wholeRows: e.shiftKey });
   }
+  else if (mod && key === "a") { e.preventDefault(); selectAll(); }
   else if (state.path && navigate(e)) { e.preventDefault(); viewport.focus(); }
 });
 

@@ -24,7 +24,8 @@ function paintCell() {
   if (state.selected >= 0 && !state.selRow) state.selRow = getRow(source(state.selected));
   const { selRow: row, activeCol: c, selCol } = state;
   const isCell = row !== null && c >= 0;
-  const place = isCell ? [tr("cellRow", { row: rowNumber(row.id) }), columnLabel(c)]
+  const place = state.ext ? selectionSize(selection())
+    : isCell ? [tr("cellRow", { row: rowNumber(row.id) }), columnLabel(c)]
     : selCol >= 0 ? [tr("columnSelected", { col: columnLabel(selCol) })] : [];
   $("cell-place").replaceChildren(...place.map((text) => {
     const line = document.createElement("div");
@@ -34,6 +35,13 @@ function paintCell() {
   }));
   cellInput.value = isCell ? row.cells[c] ?? "" : "";
   cellInput.scrollTop = 0;
+}
+
+// How many rows and columns are selected.
+function selectionSize({ kind, from, to, cols }) {
+  const rows = rowsText(to - from + 1);
+  const columns = tr("columns", { n: cols.length });
+  return [kind === "cells" ? `${rows} × ${columns}` : kind === "rows" ? rows : columns, tr("selected")];
 }
 
 // The shown text can be cut, so the whole cell is fetched first.
@@ -123,7 +131,7 @@ function resumeCell(e, text) {
   editing = null; // at most an edit waiting for this one
   if (e.t !== state) activate(e.t);
   const selected = e.view === state.view ? e.d : -1; // else the row is elsewhere by now
-  Object.assign(state, { selected, selRow: e.selRow, activeCol: e.col, selCol: -1 });
+  Object.assign(state, { selected, selRow: e.selRow, activeCol: e.col, selCol: -1, ext: null });
   paintCell();
   editing = e;
   cellInput.classList.add("editing");
