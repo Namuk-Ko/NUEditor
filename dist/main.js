@@ -17,6 +17,7 @@ function blankTab() {
     path: null,
     closed: false,
     gen: 0,           // bumps on every (re)open
+    told: null,       // "changed" or "gone" once the user knows the file changed outside; see outside.js
     colGen: 0,        // bumps when columns get other numbers; see shape.js
     cacheGen: next(), // bumps whenever the row source changes
     totalRows: 0,     // records in the file, including the header row
@@ -191,6 +192,7 @@ function activate(t) {
     scrollToColumn(t.activeCol);
   }
   render();
+  checkFile();
 }
 
 async function closeTab(t) {
@@ -225,10 +227,13 @@ const openDialog = () => ["save-dialog", "replace-dialog", "column-dialog", "dis
 let openingFiles = Promise.resolve();
 function openFiles(paths) {
   openingFiles = openingFiles.then(async () => {
-    for (const path of paths) {
+    paths = [...paths];
+    for (const [i, path] of paths.entries()) {
       // Opening switches tabs, and a dialog is about the current one.
       for (let d = openDialog(); d; d = openDialog()) await new Promise((r) => d.addEventListener("close", r, { once: true }));
       const id = await invoke("tab_of", { path }).catch(() => null);
+      // The answer to a question asked meanwhile can change which tab it is.
+      if (openDialog()) { paths.splice(i + 1, 0, path); continue; }
       const t = id !== null && tabs.find((tab) => tab.id === id);
       if (t) activate(t); else await openPath(path);
     }
@@ -258,6 +263,7 @@ async function openPath(path, t = null) {
   t.dropped ||= t.applied !== null || t.sort !== null;
   t.edits = { undo: 0, dirty: false }; // the backend starts the file afresh
   t.cuts = [];
+  t.told = null;
   Object.assign(t, {
     path, totalRows: 0, widths: [], order: [], hidden: new Set(), frozenThrough: -1, frozenRows: 0,
     anchor: null,
@@ -799,8 +805,8 @@ $("opt-delim").addEventListener("change", () => {
   $("delim-custom").focus();
 });
 $("delim-custom").addEventListener("blur", () => {
-  // Switching to another app is not giving up.
-  if (document.hasFocus()) paintDelimiter();
+  // Switching to another app is not giving up, nor is a question that comes up.
+  if (document.hasFocus() && !openDialog()) paintDelimiter();
 });
 
 function typeDelimiter() {

@@ -61,6 +61,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Add empty rows, or a column with a name
 - Delete the selected rows or columns, for example everything a filter found, or every column you do not need
 - Undo changes. The original file is never changed: save the result as a new file, and you are asked before unsaved changes are discarded
+- Get asked to reopen a file that another program changed while it was open
 
 **Viewing and exporting**
 - Freeze rows and columns, and hide, reorder or resize columns
