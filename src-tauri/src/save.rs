@@ -130,7 +130,7 @@ impl Converter<'_> {
 }
 
 /// Appends one raw cell, quoted if it would otherwise not read back the same.
-fn write_cell(raw: &[u8], quote_aware: bool, delim: &Delim, out: &mut Vec<u8>) {
+pub(crate) fn write_cell(raw: &[u8], quote_aware: bool, delim: &Delim, out: &mut Vec<u8>) {
     let value = parse::cell_value(raw, quote_aware);
     if !(value.contains(&b'"') || value.contains(&b'\n') || value.contains(&b'\r') || delim.clashes(&value)) {
         // Quotes that were there stay, e.g. around "001".

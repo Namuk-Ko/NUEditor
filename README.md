@@ -58,6 +58,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Edit a single cell in the box above the grid (you can change its height)
 - Replace text in every column or one, in the whole file or only in the filtered rows
 - See how many places will change before replacing, and use regular expression groups (`(\d+)-(\d+)` to `$2-$1`)
+- Add empty rows, or a column with a name
 - Delete the selected rows or columns, for example everything a filter found, or every column you do not need
 - Undo changes. The original file is never changed: save the result as a new file, and you are asked before unsaved changes are discarded
 
@@ -67,7 +68,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Korean and English interface (it follows your system language, and you can change it in the status bar)
 - Save the whole file, or just the filtered and sorted rows, with another delimiter or encoding (UTF-8, UTF-8 with BOM, CP949)
 
-Click a column name to select the column. Right-click it to sort, freeze, hide or delete it.
+Click a column name to select the column. Right-click it to sort, freeze, hide or delete it, or to add one next to it.
 
 ### Shortcuts
 
@@ -79,6 +80,7 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+S | Save as a new file |
 | Ctrl+H | Replace |
 | F2, double-click a cell | Edit the cell (Enter confirms, Shift+Enter adds a line, Esc cancels) |
+| Ctrl+Shift+= | Add rows above the selected ones, or a column left of the selected one |
 | Ctrl+- | Delete the selected rows or columns |
 | Ctrl+Z | Undo the last change |
 | Ctrl+F | Go to the search box |

@@ -344,8 +344,10 @@ pub(crate) enum Reshape {
     None,
     /// Rows to put back.
     Rows(Vec<Part>),
-    /// The columns before.
-    Columns(Option<Arc<Columns>>),
+    /// The places of rows to take out.
+    Added(std::ops::Range<usize>),
+    /// Back to the columns before.
+    Columns,
 }
 
 /// Puts `changes` into a copy of `edits`. Returns the new edits and the step
@@ -368,7 +370,7 @@ pub(crate) fn commit(edits: &doc::Edits, changes: Vec<(usize, Arc<[u8]>)>, versi
 
 /// The rows of `doc` as an `Order`, also if they are those of the file.
 fn order_of(doc: &Document) -> Arc<Order> {
-    doc.edits().shape.order.clone().unwrap_or_else(|| Arc::new(Order::all(doc.id_end())))
+    doc.edits().shape.order.clone().unwrap_or_else(|| Arc::new(Order::all(doc.file_rows())))
 }
 
 /// `edits` with another shape.
@@ -403,8 +405,68 @@ pub(crate) fn delete_rows(
 pub(crate) fn delete_columns(doc: &Document, gone: &[usize], version: u64) -> (doc::Edits, Step) {
     let Shape { order, cols: old } = doc.edits().shape.clone();
     let cols = old.as_ref().map_or_else(|| Columns::all().without(gone), |c| c.without(gone));
-    let step = Step { rows: Vec::new(), shape: Reshape::Columns(old) };
+    let step = Step { rows: Vec::new(), shape: Reshape::Columns };
     (reshaped(doc.edits(), Shape { order, cols: Some(Arc::new(cols)) }, version), step)
+}
+
+/// Adds `count` empty rows at place `at`, with as many cells as the row at
+/// place `like`, or as the first one if that has more. Like `delete_rows`.
+pub(crate) fn add_rows(
+    doc: &Document,
+    at: usize,
+    count: usize,
+    like: usize,
+    budget: usize,
+    version: u64,
+) -> Result<(doc::Edits, Step), String> {
+    let cells = |pos| doc.cell_spans(&doc.record(doc.id_at(pos))).count();
+    let rec = match cells(like).max(cells(0)) {
+        // Many programs skip a line with nothing in it.
+        1 if doc.quote_aware => b"\"\"".to_vec(),
+        n => doc.delim().bytes().repeat(n - 1),
+    };
+    let old = order_of(doc);
+    let each = doc::entry_bytes(&rec) + 16;
+    if each.saturating_mul(count).saturating_add(old.bytes_after(2)) > budget {
+        return Err("too many changes to keep in memory".into());
+    }
+    let ids = doc.id_end()..doc.id_end() + count;
+    let rec: Arc<[u8]> = rec.into();
+    let (edits, step) = commit(doc.edits(), ids.clone().map(|id| (id, rec.clone())).collect(), version);
+    let order = Some(Arc::new(old.with(&[Part { pos: at, ids }])));
+    let shape = Shape { order, cols: edits.shape.cols.clone() };
+    Ok((reshaped(&edits, shape, version), Step { shape: Reshape::Added(at..at + count), ..step }))
+}
+
+/// Adds an empty column before column `at`, like `commit`. `name` is the row
+/// with the column names and the name to put there.
+pub(crate) fn add_column(
+    doc: &Document,
+    at: usize,
+    name: Option<(usize, &str)>,
+    version: u64,
+) -> Result<(doc::Edits, Step), String> {
+    // Only quotes could keep such a cell apart from what follows.
+    if !doc.quote_aware && doc.delim().can_clash() {
+        let clashes = |pos| {
+            let rec = doc.full_record(doc.id_at(pos));
+            let last = doc.cell_spans(&rec).enumerate().last();
+            last.is_some_and(|(c, (s, e))| c + 1 == at && doc.delim().clashes(&rec[s..e]))
+        };
+        if (0..doc.row_count()).into_par_iter().any(clashes) {
+            return Err("a cell would run into the new column".into());
+        }
+    }
+    let Shape { order, cols: old } = doc.edits().shape.clone();
+    let cols = old.as_ref().map_or_else(|| Columns::all().with(at), |c| c.with(at));
+    let mut edits = reshaped(doc.edits(), Shape { order, cols: Some(Arc::new(cols)) }, version);
+    let mut rows = Vec::new();
+    if let Some((head, name)) = name.filter(|(_, name)| !name.is_empty()) {
+        let rec = set_cell(&doc.with_edits(edits.clone()), head, at, "", name)?;
+        let (named, step) = commit(&edits, vec![(head, rec.into())], version);
+        (edits, rows) = (named, step.rows);
+    }
+    Ok((edits, Step { rows, shape: Reshape::Columns }))
 }
 
 /// Undoes `step` on a copy of the changes of `doc`.
@@ -426,11 +488,19 @@ pub(crate) fn undo(doc: &Document, step: Step, version: u64) -> doc::Edits {
     let Shape { order, cols } = edits.shape.clone();
     match step.shape {
         Reshape::None => {}
-        Reshape::Rows(parts) => {
-            let order = Some(order_of(doc).with(&parts)).filter(|o| !o.is_file(doc.id_end())).map(Arc::new);
+        Reshape::Rows(_) | Reshape::Added(_) => {
+            let order = match step.shape {
+                Reshape::Rows(parts) => order_of(doc).with(&parts),
+                Reshape::Added(places) => order_of(doc).without(&[places]),
+                _ => unreachable!(),
+            };
+            let order = Some(order).filter(|o| !o.is_file(doc.file_rows())).map(Arc::new);
             next = reshaped(&next, Shape { order, cols }, version);
         }
-        Reshape::Columns(cols) => next = reshaped(&next, Shape { order, cols }, version),
+        Reshape::Columns => {
+            let cols = cols.and_then(|c| c.before()).map(Arc::new);
+            next = reshaped(&next, Shape { order, cols }, version);
+        }
     }
     next.version = version;
     next
@@ -708,6 +778,72 @@ mod tests {
         assert_eq!(sorted, [4, 3, 5]);
         assert_eq!(saved(&mut tmp, &doc, ","), "k,v\nb,2\nc,needle\nd\n");
         assert_eq!(saved(&mut tmp, &doc, "\t"), "k\tv\nb\t2\nc\tneedle\nd\n");
+    }
+
+    #[test]
+    fn added_rows_and_columns_are_found_sorted_and_saved_in_place() {
+        let mut tmp = Temp(vec![]);
+        let doc0 = open(&mut tmp, b"k,v\nb,1\na\nb,3\n", true);
+        let added = |doc: &Document, at, count, like| {
+            let (edits, step) = add_rows(doc, at, count, like, usize::MAX, 7).unwrap();
+            (doc.with_edits(edits), step)
+        };
+        let typed = |doc: &Document, pos, col, text| {
+            let id = doc.id_at(pos);
+            let rec = set_cell(doc, id, col, "", text).unwrap();
+            let (edits, step) = commit(doc.edits(), vec![(id, rec.into())], 8);
+            (doc.with_edits(edits), step)
+        };
+        let (doc1, s1) = added(&doc0, 2, 2, 2);
+        assert_eq!(saved(&mut tmp, &doc1, ","), "k,v\nb,1\n,\n,\na\nb,3\n");
+        let (doc2, s2) = typed(&doc1, 3, 0, "b");
+        let (edits, s3) = add_column(&doc2, 1, Some((0, "new, one")), 9).unwrap();
+        let doc3 = doc2.with_edits(edits);
+        assert_eq!(saved(&mut tmp, &doc3, ","), "k,\"new, one\",v\nb,,1\n,,\nb,,\na,\nb,,3\n");
+        let (doc4, s4) = typed(&doc3, 5, 1, "x");
+        let (doc5, s5) = added(&doc4, 6, 1, 5);
+        assert_eq!(cells(&doc5)[5..], [["b", "x", "3"], ["", "", ""]]);
+
+        let m = Matcher::new(doc5.enc, "b", false).unwrap();
+        let find: Vec<_> = (0..7).map(|p| (doc5.find(&m, p).unwrap(), doc5.find_back(&m, p).unwrap())).collect();
+        assert_eq!(find, [(1, 5), (1, 5), (3, 1), (3, 1), (5, 3), (5, 3), (1, 5)]);
+        // Ids: b,1 is 1, a is 2, b,3 is 3; the added rows are 4, 5 and 6.
+        let rows = doc5.ids(1..7);
+        assert_eq!(rows, [1, 4, 5, 2, 3, 6]);
+        let sort = |col, desc| view::sort(&doc5, &rows, col, desc, &AtomicU64::new(0), &|| false).unwrap();
+        assert_eq!(sort(0, false), [2, 1, 5, 3, 4, 6]);
+        assert_eq!(sort(1, false), [3, 1, 4, 5, 2, 6]);
+        let f = view::Filter { column: Some(1), op: view::Op::Eq, value: "".into(), match_case: false };
+        let f = view::Filters { conditions: vec![f], any: false };
+        assert_eq!(view::filter(&doc5, 1, &f, &AtomicU64::new(0), &|| false).unwrap(), [1, 4, 5, 2, 6]);
+
+        // An added row that is deleted keeps its id to itself.
+        let (doc6, s6) = cut(&doc5, 2..3, &[]);
+        let (doc7, s7) = added(&doc6, 0, 1, 0);
+        assert_eq!(doc7.ids(0..7), [7, 0, 1, 5, 2, 3, 6]);
+        let mut doc = doc7;
+        for (step, was) in
+            [(s7, &doc6), (s6, &doc5), (s5, &doc4), (s4, &doc3), (s3, &doc2), (s2, &doc1), (s1, &doc0)]
+        {
+            doc = doc.with_edits(undo(&doc, step, 20));
+            assert_eq!(cells(&doc), cells(was));
+            assert_eq!(doc.ids(0..doc.row_count()), was.ids(0..was.row_count()));
+        }
+        assert!(doc.edits().is_empty());
+        assert_eq!(doc.edits().bytes, 0);
+        assert!(add_rows(&doc, 1, 1000, 1, 1000, 1).is_err());
+    }
+
+    #[test]
+    fn a_column_is_refused_where_a_cell_could_not_be_kept_apart() {
+        let mut tmp = Temp(vec![]);
+        let mut doc = open(&mut tmp, b"a||b\nc||d|\ne|\n", false);
+        doc.set_delimiter("||").unwrap();
+        let try_at = |at| add_column(&doc, at, Some((0, "")), 1).map(|(edits, _)| cells(&doc.with_edits(edits)));
+        assert_eq!(try_at(0).unwrap(), [vec!["", "a", "b"], vec!["", "c", "d|"], vec!["", "e|"]]);
+        assert!(try_at(1).is_err());
+        assert!(try_at(2).is_err());
+        assert!(try_at(3).is_ok());
     }
 
     #[test]

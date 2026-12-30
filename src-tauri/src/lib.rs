@@ -589,7 +589,8 @@ struct EditInfo {
     dirty: bool,
     /// The row as it is now, if only one was changed.
     row: Option<RowNow>,
-    /// "rows" or "columns" if some were deleted or brought back, else "".
+    /// "rows" or "columns" if some were deleted or brought back, "added" if rows
+    /// were added or taken out again, else "". An added column is "columns".
     shape: &'static str,
     /// Rows in the document, and in the filter/sort result if there is one.
     total: usize,
@@ -624,14 +625,29 @@ fn view_rows(t: &Tab, view: bool) -> Result<Option<Arc<Vec<u32>>>, String> {
     Ok(if view { Some(lock(&t.view).rows.clone().ok_or("no filter is active")?) } else { None })
 }
 
+/// What a change does to the filter/sort result.
+enum Swap {
+    None,
+    /// Other rows at these places of this result.
+    Part(Arc<Vec<u32>>, Range<usize>, Vec<u32>),
+    /// Rows that are no longer there leave it.
+    Gone,
+}
+
 /// Makes `doc` the tab's document. A filter or sort still running read the
 /// old rows, so it is stopped, and the kept filter result is dropped. The rows
-/// shown stay as they are until the next filter or sort, less those in `gone`,
-/// a stretch of that result.
-fn publish(t: &Tab, doc: Arc<Document>, gone: Option<Range<usize>>) {
+/// shown stay as they are until the next filter or sort, except for `swap`.
+fn publish(t: &Tab, doc: Arc<Document>, swap: Swap) {
     let mut v = lock(&t.view);
-    if let (Some(rows), Some(gone)) = (&v.rows, gone) {
-        v.rows = Some(Arc::new([&rows[..gone.start], &rows[gone.end..]].concat()));
+    if let Some(rows) = &v.rows {
+        let new = match swap {
+            Swap::None => None,
+            Swap::Part(of, old, new) if Arc::ptr_eq(&of, rows) => Some([&rows[..old.start], &new, &rows[old.end..]].concat()),
+            _ => Some(rows.par_iter().copied().filter(|&r| doc.pos_of(r as usize).is_some()).collect()),
+        };
+        if let Some(new) = new {
+            v.rows = Some(Arc::new(new));
+        }
     }
     // The document first: work that starts after the bump must find it.
     *lock(&t.job.result) = Some(Ok(doc));
@@ -721,7 +737,7 @@ async fn replace(
         if changed == 0 {
             return Ok(edit_info(&t, &e, &doc, 0, None));
         }
-        let doc = change(&t, &mut e, &doc, replace::commit(doc.edits(), p.changes, next_version()), None);
+        let doc = change(&t, &mut e, &doc, replace::commit(doc.edits(), p.changes, next_version()), Swap::None);
         Ok(edit_info(&t, &e, &doc, changed, None))
     })
     .await
@@ -738,13 +754,13 @@ fn change(
     e: &mut EditState,
     doc: &Document,
     (next, step): (doc::Edits, replace::Step),
-    gone: Option<Range<usize>>,
+    swap: Swap,
 ) -> Arc<Document> {
     e.pending = None;
     e.held += replace::step_bytes(&step);
     e.undo.push(step);
     let doc = Arc::new(doc.with_edits(next));
-    publish(t, doc.clone(), gone);
+    publish(t, doc.clone(), swap);
     doc
 }
 
@@ -764,7 +780,7 @@ async fn delete_rows(
         let rows = view_rows(&t, view)?;
         let total = rows.as_ref().map_or(doc.row_count(), |r| r.len());
         let end = start.checked_add(count).filter(|&end| count > 0 && end <= total).ok_or("row out of range")?;
-        let gone = match rows {
+        let gone = match &rows {
             None => std::iter::once(start..end).collect(),
             Some(rows) => {
                 let mut places: Vec<usize> =
@@ -773,10 +789,69 @@ async fn delete_rows(
                 places.chunk_by(|a, b| a + 1 == *b).map(|run| run[0]..run[0] + run.len()).collect::<Vec<_>>()
             }
         };
-        let budget = MAX_EDIT_BYTES.saturating_sub(doc.edits().row_bytes() + e.held);
+        let budget = MAX_EDIT_BYTES.saturating_sub(doc.edits().bytes_but_order() + e.held);
         let step = replace::delete_rows(&doc, &gone, budget, next_version())?;
-        let doc = change(&t, &mut e, &doc, step, view.then_some(start..end));
+        let swap = rows.map_or(Swap::None, |rows| Swap::Part(rows, start..end, Vec::new()));
+        let doc = change(&t, &mut e, &doc, step, swap);
         Ok(EditInfo { shape: "rows", ..edit_info(&t, &e, &doc, count, None) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Adds `count` empty rows before row `at`, as in `get_rows`, or after it.
+#[tauri::command]
+async fn add_rows(
+    tab: u32,
+    at: usize,
+    after: bool,
+    count: usize,
+    view: bool,
+    state: State<'_, AppState>,
+) -> Result<EditInfo, String> {
+    let t = state.tab(tab)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut e = lock(&t.edit);
+        let doc = t.doc()?;
+        let rows = view_rows(&t, view)?;
+        let like = match &rows {
+            None => Some(at).filter(|&at| at < doc.row_count()),
+            Some(rows) => rows.get(at).and_then(|&r| doc.pos_of(r as usize)),
+        };
+        let like = like.ok_or("row out of range")?;
+        let ids = doc.id_end()..doc.id_end().saturating_add(count);
+        if view && ids.end > u32::MAX as usize {
+            return Err("too many rows to filter or sort".into());
+        }
+        let budget = MAX_EDIT_BYTES.saturating_sub(doc.edits().bytes_but_order() + e.held);
+        let step = replace::add_rows(&doc, like + usize::from(after), count, like, budget, next_version())?;
+        let at = at + usize::from(after);
+        let swap = rows.map_or(Swap::None, |rows| Swap::Part(rows, at..at, ids.map(|id| id as u32).collect()));
+        let doc = change(&t, &mut e, &doc, step, swap);
+        Ok(EditInfo { shape: "added", ..edit_info(&t, &e, &doc, count, None) })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Adds an empty column before column `at`. `name` goes to the first row, if
+/// that has the column names.
+#[tauri::command]
+async fn add_column(tab: u32, at: usize, name: Option<String>, state: State<'_, AppState>) -> Result<EditInfo, String> {
+    let t = state.tab(tab)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut e = lock(&t.edit);
+        let doc = t.doc()?;
+        if at > doc::MAX_RECORD_BYTES {
+            return Err("column out of range".into());
+        }
+        let name = name.as_deref().filter(|_| doc.row_count() > 0).map(|n| (doc.id_at(0), n));
+        let (edits, step) = replace::add_column(&doc, at, name, next_version())?;
+        if edits.bytes + e.held + replace::step_bytes(&step) > MAX_EDIT_BYTES {
+            return Err("too many changes to keep in memory".into());
+        }
+        let doc = change(&t, &mut e, &doc, (edits, step), Swap::None);
+        Ok(EditInfo { shape: "columns", ..edit_info(&t, &e, &doc, 0, None) })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -791,7 +866,11 @@ async fn delete_columns(tab: u32, mut cols: Vec<usize>, state: State<'_, AppStat
         let doc = t.doc()?;
         cols.sort_unstable();
         cols.dedup();
-        let doc = change(&t, &mut e, &doc, replace::delete_columns(&doc, &cols, next_version()), None);
+        let step = replace::delete_columns(&doc, &cols, next_version());
+        if step.0.bytes + e.held > MAX_EDIT_BYTES {
+            return Err("too many changes to keep in memory".into());
+        }
+        let doc = change(&t, &mut e, &doc, step, Swap::None);
         Ok(EditInfo { shape: "columns", ..edit_info(&t, &e, &doc, 0, None) })
     })
     .await
@@ -830,7 +909,7 @@ async fn set_cell(
         if doc.edits().bytes + e.held + doc::entry_bytes(&rec) > MAX_EDIT_BYTES {
             return Err("too many changes to keep in memory".into());
         }
-        let doc = change(&t, &mut e, &doc, replace::commit(doc.edits(), vec![(id, rec.into())], next_version()), None);
+        let doc = change(&t, &mut e, &doc, replace::commit(doc.edits(), vec![(id, rec.into())], next_version()), Swap::None);
         Ok(edit_info(&t, &e, &doc, 1, Some(row)))
     })
     .await
@@ -861,16 +940,17 @@ async fn undo(tab: u32, state: State<'_, AppState>) -> Result<EditInfo, String> 
         let step = e.undo.pop().ok_or("nothing to undo")?;
         e.held -= replace::step_bytes(&step);
         e.pending = None;
-        let one = if let [(id, _)] = step.rows[..] { doc.pos_of(id) } else { None };
-        let changed = step.rows.len();
-        let shape = match step.shape {
-            replace::Reshape::None => "",
-            replace::Reshape::Rows(_) => "rows",
-            replace::Reshape::Columns(_) => "columns",
+        let (shape, swap) = match step.shape {
+            replace::Reshape::None => ("", Swap::None),
+            replace::Reshape::Rows(_) => ("rows", Swap::None),
+            replace::Reshape::Added(_) => ("added", Swap::Gone),
+            replace::Reshape::Columns => ("columns", Swap::None),
         };
+        let one = if let ("", [(id, _)]) = (shape, &step.rows[..]) { doc.pos_of(*id) } else { None };
+        let changed = step.rows.len();
         let before = doc.row_count();
         let doc = Arc::new(doc.with_edits(replace::undo(&doc, step, next_version())));
-        publish(&t, doc.clone(), None);
+        publish(&t, doc.clone(), swap);
         let back = doc.row_count().abs_diff(before);
         Ok(EditInfo { shape, ..edit_info(&t, &e, &doc, changed.max(back), one) })
     })
@@ -1114,6 +1194,8 @@ pub fn run() {
             set_cell,
             delete_rows,
             delete_columns,
+            add_rows,
+            add_column,
             set_typing,
             has_unsaved,
             drop_count,

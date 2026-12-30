@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 
 /// Records longer than this are cut before parsing, so a broken quote that
@@ -64,9 +64,9 @@ impl Edits {
         self.rows.is_empty() && self.shape.is_file()
     }
 
-    /// Memory the changed rows take.
-    pub fn row_bytes(&self) -> usize {
-        self.bytes - self.shape.bytes()
+    /// Memory everything but the order of the rows takes.
+    pub fn bytes_but_order(&self) -> usize {
+        self.bytes - self.shape.order_bytes()
     }
 
     /// The number of the columns now in use.
@@ -204,9 +204,14 @@ impl Document {
         self.edits.shape.order.as_ref().map_or(self.starts().len(), |o| o.len())
     }
 
-    /// Ids are below this.
-    pub fn id_end(&self) -> usize {
+    /// Rows in the file. Ids from here on are of added rows.
+    pub(crate) fn file_rows(&self) -> usize {
         self.starts().len()
+    }
+
+    /// Ids are below this, also those of rows that an undo could bring back.
+    pub fn id_end(&self) -> usize {
+        self.edits.rows.last_key_value().map_or(0, |(&id, _)| id + 1).max(self.file_rows())
     }
 
     /// The row at place `pos`, which must be below `row_count`.
@@ -254,7 +259,9 @@ impl Document {
     fn raw(&self, i: usize) -> (&[u8], Option<&Map>) {
         let (rec, layout) = match self.edits.rows.get(&i) {
             Some(row) => (&row.rec[..], row.layout),
-            None => (parse::trim_eol(self.bytes_of(i)), 0),
+            None if i < self.file_rows() => (parse::trim_eol(self.bytes_of(i)), 0),
+            // An added row that an undo took away while its id was still in use.
+            None => (&[][..], self.edits.layout()),
         };
         (rec, self.edits.shape.cols.as_ref().and_then(|c| c.map(layout)))
     }
@@ -275,8 +282,7 @@ impl Document {
         if let Some(row) = self.edits.rows.get(&i) {
             return row.rec.len();
         }
-        let end = self.starts().get(i + 1).map_or(self.data().len(), |&e| e as usize);
-        end - self.starts()[i] as usize
+        if i < self.file_rows() { self.bytes_of(i).len() } else { 0 }
     }
 
     /// Whether the file starts with a byte order mark.
@@ -345,7 +351,8 @@ impl Document {
     /// file or the changed row; `None` if the row has fewer cells.
     pub(crate) fn cell_raw(&self, i: usize, col: usize) -> Option<&[u8]> {
         let (rec, map) = self.cut(i);
-        parse::nth_cell(rec, &self.delim, self.quote_aware, map.map_or(col, |m| m.get(col)))
+        let col = map.map_or(Some(col), |m| m.get(col))?;
+        parse::nth_cell(rec, &self.delim, self.quote_aware, col)
     }
 
     /// Tests whole rows with `m`: a row matches if the value of a cell does.
@@ -393,9 +400,11 @@ impl Document {
         let test = self.row_test(m);
         let first = |lo, hi| {
             let ids = self.id_span(lo, hi);
-            self.windows(ids.start, ids.end, SEARCH_WINDOW).into_par_iter().find_map_first(|(a, b)| test.first_in(a, b))
+            let windows = self.windows(ids.start, ids.end, SEARCH_WINDOW);
+            let hit = windows.into_par_iter().find_map_first(|(a, b)| test.first_in(a, b)).and_then(|id| self.pos_of(id));
+            self.find_added(&test, lo..hit.unwrap_or(hi), false).or(hit)
         };
-        first(from, n).or_else(|| first(0, from)).and_then(|id| self.pos_of(id))
+        first(from, n).or_else(|| first(0, from))
     }
 
     /// Place of the last row before place `before_row` that matches, wrapping
@@ -406,15 +415,41 @@ impl Document {
         let test = self.row_test(m);
         let last = |lo, hi| {
             let ids = self.id_span(lo, hi);
-            self.windows(ids.start, ids.end, BACK_WINDOW).into_par_iter().find_map_last(|(a, b)| test.last_in(a, b))
+            let windows = self.windows(ids.start, ids.end, BACK_WINDOW);
+            let hit = windows.into_par_iter().find_map_last(|(a, b)| test.last_in(a, b)).and_then(|id| self.pos_of(id));
+            self.find_added(&test, hit.map_or(lo, |pos| pos + 1)..hi, true).or(hit)
         };
-        last(0, end).or_else(|| last(end, n)).and_then(|id| self.pos_of(id))
+        last(0, end).or_else(|| last(end, n))
     }
 
-    /// Ids that take in the rows at places `[lo, hi)` and no other row left.
+    /// Ids that take in the rows of the file at places `[lo, hi)` and no other
+    /// one left.
     fn id_span(&self, lo: usize, hi: usize) -> Range<usize> {
-        let id = |pos| if pos < self.row_count() { self.id_at(pos) } else { self.id_end() };
+        let id = |pos: usize| match &self.edits.shape.order {
+            Some(order) => order.first_below(self.file_rows(), pos).unwrap_or(self.file_rows()),
+            None => pos,
+        };
         id(lo)..id(hi)
+    }
+
+    /// Place of the first (or last) added row at `places` that matches.
+    fn find_added(&self, test: &RowTest, places: Range<usize>, last: bool) -> Option<usize> {
+        let ids: Vec<usize> = self.edits.rows.range(self.file_rows()..).map(|(&id, _)| id).collect();
+        // Rows beyond the best match so far need no test.
+        let best = AtomicUsize::new(if last { places.start } else { places.end });
+        let better = |&(pos, _): &(usize, usize)| {
+            let best = best.load(Relaxed);
+            places.contains(&pos) && if last { pos >= best } else { pos < best }
+        };
+        let hits = ids
+            .into_par_iter()
+            .filter_map(|id| self.pos_of(id).map(|pos| (pos, id)))
+            .filter(|row| better(row) && test.matches(row.1))
+            .map(|(pos, _)| {
+                if last { best.fetch_max(pos, Relaxed) } else { best.fetch_min(pos, Relaxed) };
+                pos
+            });
+        if last { hits.max() } else { hits.min() }
     }
 
     /// Splits the file rows `[lo, hi)` into row ranges of about `size` bytes.
