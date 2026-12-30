@@ -179,11 +179,13 @@ replaceDialog.addEventListener("close", () => {
 
 // ---------- unsaved changes ----------
 
-// Asks before changes that no saved file has are thrown away.
-function confirmDiscard(text) {
+// Asks before changes that no saved file has are thrown away, or before
+// something else that the button `ok` names.
+function confirmDiscard(text, ok = "discard") {
   const d = $("discard-dialog");
   if (d.open) return Promise.resolve(false);
   $("discard-text").textContent = text;
+  $("discard-ok").textContent = tr(ok);
   d.returnValue = "";
   d.showModal();
   $("discard-cancel").focus();

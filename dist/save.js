@@ -12,12 +12,16 @@ const saveNote = (text, isError = false) => {
   $("save-note").classList.toggle("error", isError);
 };
 
+let checking = null; // the check of the file under way before a save
+let changeAccepted = false; // the user saves although the file changed
+
 async function openSaveDialog(replace = null) {
   if (!(await confirmCell())) return;
-  if (saveDialog.open || state.id === null || state.totalRows === 0) return;
+  if (openDialog() || state.id === null || state.totalRows === 0) return;
   if (state.applying) { setMessage(tr("saveWhileApplying"), true); return; }
   const t = (target = state);
   replacing = replace;
+  changeAccepted = false;
   const known = [...$("save-delim").options].some((o) => o.value === t.delimUsed);
   $("save-delim").value = known ? t.delimUsed : "custom";
   $("save-custom").value = known ? "" : escapeDelimiter(t.delimUsed);
@@ -73,11 +77,26 @@ async function newRequest(t) {
   };
 }
 
+// The dialog does not wait for this, as the new file is there already.
+async function warnIfChanged(t) {
+  const { gen } = t;
+  if ((await fileState(t)) === "changed" && gen === t.gen) setMessage(tr("savedWhileChanged"), true, t);
+}
+
 async function runSave() {
   const t = target;
   if ($("save-ok").disabled) return;
   lockSave(true);
+  // Asking a network drive that went away takes long, so it can be cancelled.
+  const mine = (checking = {});
+  const before = await fileState(t);
+  if (checking !== mine) return;
+  checking = null;
   try {
+    if (before === "changed" && !changeAccepted) {
+      if (!(await confirmDiscard(tr("saveChanged"), "saveAsIs"))) return;
+      changeAccepted = true;
+    }
     const request = lossy ? { ...lossy, allowLossy: true } : await newRequest(t);
     if (!request) return;
     askLoss(null);
@@ -96,6 +115,7 @@ async function runSave() {
     t.edits.dirty = info.dirty;
     renderTabs();
     saveDialog.close();
+    if (before === "same") warnIfChanged(t);
   } catch (e) {
     const cancelled = String(e) === "cancelled";
     saveNote(cancelled ? tr("saveCancelled") : errorText(e), !cancelled);
@@ -133,7 +153,7 @@ async function writeFile(t, request) {
 
 function closeSaveDialog() {
   if (saving) invoke("cancel_save", { tab: saving.id }).catch(() => {});
-  else if (!$("save-ok").disabled) saveDialog.close(); // else the file picker is open
+  else if (checking || !$("save-ok").disabled) { checking = null; saveDialog.close(); } // else the file picker is open
 }
 
 $("btn-save").addEventListener("click", () => openSaveDialog());

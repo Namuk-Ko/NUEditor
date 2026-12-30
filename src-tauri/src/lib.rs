@@ -120,6 +120,15 @@ impl Tab {
         }
     }
 
+    /// What became of the file since it was opened: "same", "changed" or "gone".
+    fn file_state(&self) -> &'static str {
+        match std::fs::metadata(&self.path) {
+            Ok(m) if m.len() == self.job.total && m.modified().ok() == self.modified => "same",
+            Ok(_) => "changed",
+            Err(_) => "gone",
+        }
+    }
+
     fn retire(&self) {
         self.job.cancel.store(true, Relaxed);
         self.save_cancel.store(true, Relaxed);
@@ -993,10 +1002,14 @@ async fn tab_of(path: String, state: State<'_, AppState>) -> Result<Option<u32>,
     let same = |t: &Tab| {
         name(&t.path) == name(path.as_ref()) && same_file::is_same_file(&t.path, &path).unwrap_or(false)
     };
-    let unchanged = |t: &Tab| {
-        std::fs::metadata(&t.path).is_ok_and(|m| m.len() == t.job.total && m.modified().ok() == t.modified)
-    };
-    Ok(open.iter().find(|(_, t)| !failed(t) && same(t) && unchanged(t)).map(|(id, _)| *id))
+    Ok(open.iter().find(|(_, t)| !failed(t) && same(t) && t.file_state() == "same").map(|(id, _)| *id))
+}
+
+/// See `Tab::file_state`. Can take a while on a network drive.
+#[tauri::command]
+async fn file_state(tab: u32, state: State<'_, AppState>) -> Result<&'static str, String> {
+    let t = state.tab(tab)?;
+    tauri::async_runtime::spawn_blocking(move || t.file_state()).await.map_err(|e| e.to_string())
 }
 
 /// Whether a tab has changes no saved file has.
@@ -1172,6 +1185,7 @@ pub fn run() {
             pick_file,
             take_files,
             tab_of,
+            file_state,
             open_file,
             close_tab,
             status,
