@@ -213,6 +213,29 @@ async function closeTab(t) {
 
 // ---------- open / load ----------
 
+const openDialog = () => ["save-dialog", "replace-dialog", "discard-dialog"].map($).find((d) => d.open);
+
+// Opens files in new tabs, one after another so they keep their order. A file
+// that is open already is shown instead.
+let openingFiles = Promise.resolve();
+function openFiles(paths) {
+  openingFiles = openingFiles.then(async () => {
+    for (const path of paths) {
+      // Opening switches tabs, and a dialog is about the current one.
+      for (let d = openDialog(); d; d = openDialog()) await new Promise((r) => d.addEventListener("close", r, { once: true }));
+      const id = await invoke("tab_of", { path }).catch(() => null);
+      const t = id !== null && tabs.find((tab) => tab.id === id);
+      if (t) activate(t); else await openPath(path);
+    }
+  });
+}
+
+// Opens what the system gave the app: files double-clicked in Explorer or
+// Finder, or named on the command line.
+async function openGiven() {
+  openFiles(await invoke("take_files"));
+}
+
 // Opens `path` in a new tab, or reopens tab `t` in place.
 async function openPath(path, t = null) {
   if (!path) return;
@@ -666,7 +689,7 @@ function toggleSort(c) {
 
 async function pickAndOpen() {
   const path = await invoke("pick_file", { allFiles: tr("allFiles") });
-  if (path) openPath(path);
+  if (path) openFiles([path]);
 }
 
 $("btn-open").addEventListener("click", pickAndOpen);
@@ -781,7 +804,7 @@ const typing = () => document.activeElement.matches("input:not([type=checkbox]),
 
 window.addEventListener("keydown", (e) => {
   // A dialog handles its own keys.
-  if (["save-dialog", "replace-dialog", "discard-dialog"].some((id) => $(id).open)) return;
+  if (openDialog()) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
   // Escape closes what is open or stops what is running.
@@ -816,11 +839,13 @@ window.addEventListener("keydown", (e) => {
   else if (state.path && navigate(e)) { e.preventDefault(); viewport.focus(); }
 });
 
+listen("files-given", openGiven).then(openGiven); // some came before the page did
+
 listen("tauri://drag-drop", (e) => {
   // Opening switches tabs, and a dialog is about the current one.
-  if (["save-dialog", "replace-dialog", "discard-dialog"].some((id) => $(id).open)) return;
+  if (openDialog()) return;
   const paths = (e.payload && e.payload.paths) || [];
-  for (const p of paths) openPath(p);
+  openFiles(paths);
 });
 
 // The language list shows each language in its own name.
