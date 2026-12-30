@@ -62,7 +62,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 
 **Viewing and exporting**
 - Freeze rows and columns, and hide, reorder or resize columns
-- Copy a cell or a row
+- Select and copy cells, rows or columns, with the column names if you like. They paste into Excel cell by cell
 - Korean and English interface (it follows your system language, and you can change it in the status bar)
 - Save the whole file, or just the filtered and sorted rows, with another delimiter or encoding (UTF-8, UTF-8 with BOM, CP949)
 
@@ -83,8 +83,10 @@ On macOS, you can use Cmd instead of Ctrl.
 | F3, Shift+F3 | Find next, find previous |
 | Ctrl+L | Go to the filter box |
 | Ctrl+G | Go to a row number |
-| Ctrl+C | Copy the selected cell |
-| Ctrl+Shift+C | Copy the selected row |
+| Drag, Shift+click, Shift+arrow keys | Select several cells (whole rows or columns from the row numbers or column names) |
+| Ctrl+A | Select everything |
+| Ctrl+C | Copy the selected cells |
+| Ctrl+Shift+C | Copy the whole selected rows |
 | Ctrl+Home, Ctrl+End | First row, last row |
 | Ctrl+Tab | Next tab |
 | Ctrl+W | Close the tab |

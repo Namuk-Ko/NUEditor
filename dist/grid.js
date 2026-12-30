@@ -1,6 +1,6 @@
 "use strict";
-// Grid of the active tab: column layout, virtual rendering, frozen panes,
-// selection and keyboard navigation. `state` (the active tab) lives in main.js.
+// Grid of the active tab: column layout, virtual rendering, frozen panes and
+// column resizing. `state` (the active tab) lives in main.js.
 
 const ROW_H = 24;
 const HEAD_H = 28;
@@ -108,6 +108,25 @@ function scrollToRow(d) {
   scheduleRender();
 }
 
+// Scrolls just enough to show the whole of display row `d`.
+function keepRowInView(d) {
+  const g = geometry();
+  const i = d - g.frozenRows;
+  if (i < 0) return;
+  const full = Math.max(1, Math.floor(g.viewH / ROW_H));
+  if (g.scaled) {
+    if (i >= g.first && i < g.first + full) return;
+    const first = Math.max(0, Math.min(g.maxFirst, i < g.first ? i : i - full + 1));
+    viewport.scrollTop = g.maxFirst > 0 ? (first / g.maxFirst) * g.maxScroll : 0;
+    state.anchor = { first, scrollTop: viewport.scrollTop };
+    scheduleRender();
+  } else {
+    const top = i * ROW_H;
+    if (top < viewport.scrollTop) viewport.scrollTop = top;
+    else if (top + ROW_H > viewport.scrollTop + g.viewH) viewport.scrollTop = top + ROW_H - g.viewH;
+  }
+}
+
 // Scrolls horizontally so column `c` is not hidden behind the frozen ones.
 function scrollToColumn(c) {
   if (c < 0 || state.lay.frozen.includes(c) || !state.lay.left.has(c)) return;
@@ -116,7 +135,7 @@ function scrollToColumn(c) {
   const viewW = viewport.clientWidth - state.gutterW - state.lay.frozenW;
   const visLeft = viewport.scrollLeft + state.lay.frozenW;
   if (x < visLeft) viewport.scrollLeft = x - state.lay.frozenW;
-  else if (x + w > visLeft + viewW) viewport.scrollLeft = x + w - viewW - state.lay.frozenW;
+  else if (x + w > visLeft + viewW) viewport.scrollLeft = Math.min(x, x + w - viewW) - state.lay.frozenW;
 }
 
 // ---------- render ----------
@@ -240,12 +259,12 @@ function fillHighlighted(el, text, query, c) {
   if (pos < shown.length) el.append(shown.slice(pos));
 }
 
-function headerCell(c) {
+function headerCell(c, picked) {
   const frozen = state.lay.frozen;
   let cls = "hcell";
   if (frozen.includes(c)) cls += " frozen";
   if (c === frozen.at(-1)) cls += " frozen-edge";
-  if (c === state.selCol) cls += " colsel";
+  if (picked.kind === "cols" && picked.set.has(c)) cls += " colsel";
   const filters = state.view ? state.view.marks.filter((f) => f.col === c) : [];
   if (filters.length > 0) cls += " filtered";
   const h = makeCell(cls, cellLeft(c), state.widths[c], columnLabel(c));
@@ -265,10 +284,13 @@ function headerCell(c) {
   return h;
 }
 
-function buildRow(d, top, cols, width, query) {
+function buildRow(d, top, cols, width, query, picked) {
   const row = getRow(source(d));
   const el = document.createElement("div");
-  el.className = d === state.selected ? "row selected" : "row";
+  const within = d >= picked.from && d <= picked.to;
+  // One row, or rows as a whole, light up all the way across.
+  const lit = within && picked.kind !== "cols" && (picked.kind === "rows" || picked.from === picked.to);
+  el.className = lit ? "row selected" : "row";
   el.style.top = `${top}px`;
   el.style.width = `${width}px`;
   el.dataset.row = d;
@@ -278,7 +300,8 @@ function buildRow(d, top, cols, width, query) {
       let cls = "cell";
       if (frozen.includes(c)) cls += " frozen";
       if (c === frozen.at(-1)) cls += " frozen-edge";
-      if (c === state.selCol) cls += " colsel";
+      if (picked.kind === "cols" && picked.set.has(c)) cls += " colsel";
+      if (picked.many && within && picked.set.has(c)) cls += " picked";
       if (d === state.selected && c === state.activeCol) cls += " active";
       const cell = makeCell(cls, cellLeft(c), state.widths[c], "");
       fillHighlighted(cell, row.cells[c] ?? "", query, c);
@@ -297,6 +320,8 @@ function render() {
   const totalW = gw + state.lay.total;
   const width = Math.max(totalW, viewport.clientWidth);
   const query = searchPattern();
+  const sel = selection() ?? { kind: null, from: 0, to: -1, cols: [] };
+  const picked = { ...sel, set: new Set(sel.cols), many: sel.kind === "cells" && state.ext !== null };
   $("empty").style.display = state.path ? "none" : "flex";
   canvas.style.height = `${g.spacerH}px`;
   canvas.style.width = `${width}px`;
@@ -308,10 +333,10 @@ function render() {
   const cols = [...scrolling, ...frozen]; // frozen last so they paint on top
 
   const headFrag = document.createDocumentFragment();
-  for (const c of cols) headFrag.append(headerCell(c));
+  for (const c of cols) headFrag.append(headerCell(c, picked));
   if (state.path) headFrag.append(makeCell("hcell gutter", viewport.scrollLeft, gw, "#"));
   for (let d = 0; d < g.frozenRows; d++) {
-    const el = buildRow(d, HEAD_H + d * ROW_H, cols, width, query);
+    const el = buildRow(d, HEAD_H + d * ROW_H, cols, width, query, picked);
     el.classList.add("pinned");
     if (d === g.frozenRows - 1) el.classList.add("pinned-edge");
     headFrag.append(el);
@@ -323,62 +348,12 @@ function render() {
   const frag = document.createDocumentFragment();
   const last = Math.min(g.m, g.first + g.visible);
   for (let i = g.first; i < last; i++) {
-    frag.append(buildRow(g.frozenRows + i, (i - g.first) * ROW_H, cols, width, query));
+    frag.append(buildRow(g.frozenRows + i, (i - g.first) * ROW_H, cols, width, query, picked));
   }
   rowsLayer.replaceChildren(frag);
 }
 
-// ---------- selection ----------
-
-// `row` can be passed when the caller has it and the cache may not.
-function select(d, col, row = d >= 0 ? getRow(source(d)) : null) {
-  state.selected = d;
-  state.selRow = row;
-  state.activeCol = col;
-  if (col >= 0) state.selCol = -1;
-  paintCell();
-  scheduleRender();
-}
-
-// Header click: selects the whole column and makes it the filter target.
-function selectColumn(c) {
-  state.selCol = c;
-  clearSelection(state);
-  if (takesColumn()) setFilterColumn(c);
-  scheduleRender();
-}
-
-// Arrow keys, PageUp/PageDown, Home/End (columns), Ctrl+Home/End (rows).
-function navigate(e) {
-  const n = dataRows();
-  if (n === 0) return false;
-  const shown = state.lay.shown;
-  const g = geometry();
-  const page = Math.max(1, Math.floor(g.viewH / ROW_H) - 1);
-  let d = state.selected >= 0 ? state.selected : g.frozenRows + g.first;
-  let pos = shown.indexOf(state.activeCol);
-  const mod = e.ctrlKey || e.metaKey;
-  switch (e.key) {
-    case "ArrowDown": d += mod ? n : 1; break;
-    case "ArrowUp": d -= mod ? n : 1; break;
-    case "PageDown": d += page; break;
-    case "PageUp": d -= page; break;
-    case "ArrowRight": pos = mod ? shown.length - 1 : pos + 1; break;
-    case "ArrowLeft": pos = mod ? 0 : Math.max(0, pos - 1); break;
-    case "Home": if (mod) { d = 0; viewport.scrollTop = 0; } else pos = 0; break;
-    case "End": if (mod) d = n - 1; else pos = shown.length - 1; break;
-    default: return false;
-  }
-  d = Math.max(0, Math.min(n - 1, d));
-  pos = Math.max(-1, Math.min(shown.length - 1, pos));
-  const col = pos >= 0 ? shown[pos] : -1;
-  select(d, col);
-  scrollToRow(d);
-  scrollToColumn(col);
-  return true;
-}
-
-// ---------- header and cell mouse ----------
+// ---------- header mouse ----------
 
 function gripColumn(e) {
   if (!e.target.closest(".grip")) return -1;
@@ -401,10 +376,11 @@ head.addEventListener("dblclick", (e) => {
 head.addEventListener("mousedown", (e) => {
   if (e.button !== 0 || e.target.closest(".row")) return;
   const cell = e.target.closest(".hcell");
-  if (!cell || cell.dataset.col === undefined) return;
+  if (!cell) return;
+  if (cell.dataset.col === undefined) { selectAll(); return; } // the corner
   const c = Number(cell.dataset.col);
   if (e.target.closest(".sortbtn")) { toggleSort(c); return; }
-  if (gripColumn(e) < 0) { selectColumn(c); return; }
+  if (gripColumn(e) < 0) { if (isPress(e)) pressColumn(e, c); return; }
   e.preventDefault();
   if (e.detail > 1) return; // second click of a double-click
   const t = state;
@@ -424,22 +400,4 @@ head.addEventListener("mousedown", (e) => {
   };
   window.addEventListener("mousemove", move);
   window.addEventListener("mouseup", up);
-});
-
-// Rows live both in the scrolling layer and (frozen) in the header.
-function rowTarget(e) {
-  const rowEl = e.target.closest(".row");
-  if (!rowEl) return null;
-  const cellEl = e.target.closest(".cell");
-  const col = cellEl && cellEl.dataset.col !== undefined ? Number(cellEl.dataset.col) : -1;
-  return { d: Number(rowEl.dataset.row), col };
-}
-
-viewport.addEventListener("click", (e) => {
-  const hit = rowTarget(e);
-  if (hit) select(hit.d, hit.col);
-});
-viewport.addEventListener("dblclick", (e) => {
-  const hit = rowTarget(e);
-  if (hit && hit.col >= 0) cellInput.focus();
 });

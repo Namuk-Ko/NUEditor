@@ -109,19 +109,28 @@ function unfreezeAll() {
   render();
 }
 
-function hideColumn(c) {
-  if (state.lay.shown.length <= 1) return;
-  state.hidden.add(c);
-  if (state.selCol === c) state.selCol = -1;
-  if (state.activeCol === c) state.activeCol = -1;
-  paintCell();
+// The selected columns if `c` is one of them, else just `c`.
+function columnsWith(c) {
+  const sel = selection();
+  return sel?.kind === "cols" && sel.cols.includes(c) ? sel.cols : [c];
+}
+
+function hideColumns(cols) {
+  if (cols.length >= state.lay.shown.length) return;
+  cols.forEach((c) => state.hidden.add(c));
+  if (cols.includes(state.selCol)) state.selCol = -1;
+  if (cols.includes(state.activeCol)) state.activeCol = -1;
+  state.ext = null;
   layout();
+  paintCell();
   render();
 }
 
 function showAllColumns() {
   state.hidden.clear();
+  state.ext = null;
   layout();
+  paintCell();
   render();
 }
 
@@ -135,7 +144,9 @@ function moveColumn(c, dir) {
   const a = order.indexOf(c);
   const b = order.indexOf(other);
   [order[a], order[b]] = [order[b], order[a]];
+  state.ext = null; // what lies between its ends is not the same any more
   layout();
+  paintCell();
   scrollToColumn(c);
   render();
 }
@@ -153,12 +164,16 @@ function headerMenu(c, x, y) {
   const sorted = state.sort && state.sort.col === c;
   const busy = state.applying;
   const hiddenCount = state.hidden.size;
+  const cols = columnsWith(c);
   showMenu(x, y, [
     { label: tr("sortAsc"), action: () => setSort(c, false), disabled: busy },
     { label: tr("sortDesc"), action: () => setSort(c, true), disabled: busy },
     { label: tr("sortClear"), action: () => setSort(null), disabled: busy || !sorted },
     "-",
     { label: tr("filterByColumn"), action: () => filterByColumn(c) },
+    "-",
+    { label: tr("copyColumn"), hint: "Ctrl+C", action: () => copySelection() },
+    { label: tr("copyWithNames"), action: () => copySelection({ names: true }) },
     { label: tr("copyColumnName"), action: () => copyColumnName(c) },
     "-",
     { label: tr("freezeColumnsHere"), action: () => freezeColumnsThrough(c) },
@@ -166,16 +181,18 @@ function headerMenu(c, x, y) {
     "-",
     { label: tr("moveLeft"), action: () => moveColumn(c, -1), disabled: pos <= 0 },
     { label: tr("moveRight"), action: () => moveColumn(c, 1), disabled: pos >= shown.length - 1 },
-    { label: tr("hideColumn"), action: () => hideColumn(c), disabled: shown.length <= 1 },
+    { label: tr("hideColumn"), action: () => hideColumns(cols), disabled: cols.length >= shown.length },
     { label: tr("showHidden", { n: hiddenCount }), action: showAllColumns, disabled: hiddenCount === 0 },
   ]);
 }
 
 function cellMenu(d, c, x, y) {
   const frozen = state.frozenRows > 0 || state.lay.frozen.length > 0;
+  const { kind } = selection();
   showMenu(x, y, [
-    { label: tr("copyCell"), hint: "Ctrl+C", action: () => copyCell(d, c), disabled: c < 0 },
-    { label: tr("copyRow"), hint: "Ctrl+Shift+C", action: () => copyRow(d) },
+    { label: tr("copyCell"), hint: "Ctrl+C", action: () => copySelection(), disabled: kind === "rows" },
+    { label: tr("copyRow"), hint: "Ctrl+Shift+C", action: () => copySelection({ wholeRows: true }), disabled: kind === "cols" },
+    { label: tr("copyWithNames"), action: () => copySelection({ names: true }) },
     "-",
     { label: tr("freezeRowsHere"), action: () => freezeRows(d + 1) },
     { label: tr("freezePanes"), action: () => freezePanes(d, c), disabled: c < 0 },
@@ -189,19 +206,24 @@ viewport.addEventListener("contextmenu", (e) => {
   const hcell = e.target.closest(".hcell");
   if (hcell && hcell.dataset.col !== undefined && !e.target.closest(".row")) {
     const c = Number(hcell.dataset.col);
-    selectColumn(c);
+    if (columnsWith(c).length === 1) selectColumn(c);
     headerMenu(c, e.clientX, e.clientY);
     return;
   }
   const hit = rowTarget(e);
   if (!hit) return;
-  select(hit.d, hit.col);
+  // A click on the selection is about all of it.
+  const sel = selection();
+  const inside = sel && hit.d >= sel.from && hit.d <= sel.to
+    && (sel.kind === "rows" || sel.cols.includes(hit.col));
+  if (!inside) select(hit.d, hit.col);
   cellMenu(hit.d, hit.col, e.clientX, e.clientY);
 });
 
 // ---------- copy ----------
 
 async function copyText(text) {
+  if (text.includes("\0")) throw "the clipboard cannot hold"; // it would end there
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -220,41 +242,56 @@ async function copyText(text) {
 // is looked up directly, as its block may not be cached.
 async function fullRow(d) {
   const t = state;
-  if (t.id === null) return null;
   const { ids } = await invoke("get_rows", { tab: t.id, start: source(d), count: 1, view: t.view !== null });
   if (ids.length === 0) throw "row out of range";
   return invoke("get_row_text", { tab: t.id, row: ids[0] });
 }
 
-async function copyColumnName(c) {
+// Copies what `make` returns and says `done`. A later copy, or other rows in
+// the grid, make it out of date.
+let copyGen = 0;
+async function copyFrom(t, make, done) {
+  const gen = (copyGen = next());
+  const { cacheGen } = t;
+  setMessage(tr("copying"), false, t);
   try {
-    await copyText(columnLabel(c));
-    setMessage(tr("columnNameCopied"));
+    const text = await make();
+    if (gen !== copyGen) return;
+    if (cacheGen !== t.cacheGen) {
+      if (t.msg === tr("copying")) setMessage("", false, t);
+      return;
+    }
+    await copyText(text);
+    setMessage(done, false, t);
   } catch (e) {
-    setMessage(tr("copyError", { error: errorText(e) }), true);
+    if (gen === copyGen) setMessage(tr("copyError", { error: errorText(e) }), true, t);
   }
 }
 
-async function copyCell(d, c) {
-  try {
-    const cells = await fullRow(d);
-    if (!cells) return;
-    await copyText(cells[c] ?? "");
-    setMessage(tr("cellCopied"));
-  } catch (e) {
-    setMessage(tr("copyError", { error: errorText(e) }), true);
-  }
-}
+const copyColumnName = (c) => copyFrom(state, () => columnLabel(c), tr("columnNameCopied"));
 
-// Copies the shown columns, in display order, as one tab-separated line.
-async function copyRow(d) {
-  try {
-    const cells = await fullRow(d);
-    if (!cells) return;
-    const quote = (s) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-    await copyText(state.lay.shown.map((c) => quote(cells[c] ?? "")).join("\t"));
-    setMessage(tr("rowCopied"));
-  } catch (e) {
-    setMessage(tr("copyError", { error: errorText(e) }), true);
+// Copies the selection as tab-separated text, which spreadsheets split into
+// cells again. `wholeRows` takes every shown column of the selected rows,
+// `names` puts the column names on top. One cell alone is copied as it is.
+async function copySelection({ wholeRows = false, names = false } = {}) {
+  const t = state;
+  // What was just typed counts, unless it was refused.
+  if (!(await cellSaved) || t !== state) return;
+  const sel = selection();
+  if (!sel || t.id === null) return;
+  const cols = wholeRows ? t.lay.shown : sel.cols;
+  const count = sel.to - sel.from + 1;
+  if (count === 0 && !names) return;
+  if (sel.kind === "cells" && count === 1 && cols.length === 1 && !names) {
+    copyFrom(t, async () => (await fullRow(sel.from))[cols[0]] ?? "", tr("cellCopied"));
+    return;
   }
+  const quote = (s) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const head = names ? `${cols.map((c) => quote(columnLabel(c, t))).join("\t")}\n` : "";
+  const request = {
+    tab: t.id, start: sel.from + (t.view ? 0 : offset(t)), count, cols, view: t.view !== null,
+    rest: wholeRows || isWholeRows(sel) ? t.widths.length : null,
+  };
+  const size = { rows: rowsText(count), columns: tr("columns", { n: cols.length }) };
+  copyFrom(t, async () => head + (await invoke("copy_cells", request)), tr("rangeCopied", size));
 }

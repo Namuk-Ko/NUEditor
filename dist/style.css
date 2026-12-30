@@ -188,6 +188,7 @@ button:focus-visible { outline: 1px solid var(--accent); }
 .hcell[data-col] { cursor: default; }
 .hcell.colsel { color: var(--text); background: var(--surface-2); box-shadow: inset 0 -2px var(--accent); }
 .cell.colsel { background: rgba(79, 179, 169, 0.07); }
+.cell.picked { background: var(--accent-soft); }
 
 /* Sort button: visible on hover, always when the column is sorted. */
 .sortbtn {
@@ -211,6 +212,7 @@ button:focus-visible { outline: 1px solid var(--accent); }
 .cell.frozen { z-index: 1; background: var(--bg); }
 .row:hover .cell.frozen { background: var(--surface); }
 .row.selected .cell.frozen { background: #1a3134; }
+.row .cell.frozen.picked, .row .cell.frozen.colsel { background: #1a3134; }
 .hcell.frozen { z-index: 1; }
 .frozen-edge { border-right: 2px solid var(--accent) !important; }
 .head .row { background: var(--bg); }
@@ -309,6 +311,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 }
 
 .rows { position: absolute; left: 0; }
+/* Dragging selects cells, not their text. */
+.canvas { user-select: none; -webkit-user-select: none; }
 
 .row {
   position: absolute;
