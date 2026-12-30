@@ -32,6 +32,11 @@ impl Delim {
             || (1..self.bytes.len()).any(|k| value.ends_with(&self.bytes[..k]))
     }
 
+    /// Whether an unquoted cell can end in a way that `clashes`.
+    pub fn can_clash(&self) -> bool {
+        self.by_char || self.bytes.len() > 1
+    }
+
     /// First delimiter in `hay`, which must start on a character.
     fn find(&self, hay: &[u8]) -> Option<usize> {
         let first = self.bytes[0];

@@ -1,6 +1,6 @@
 "use strict";
-// Deleting rows and columns. The backend leaves them out from then on and
-// counts the rest anew, so everything the page keeps per column is renumbered.
+// Deleting and adding rows and columns. The backend counts the rest anew, so
+// everything the page keeps per column is renumbered.
 
 // Runs a change of the active tab's document. Whatever comes next waits for
 // it, as it does for a typed cell.
@@ -29,6 +29,14 @@ async function changeDocument(t, run) {
   await cellSaved;
 }
 
+// The active tab once a typed cell is saved and any change under way is done;
+// null if columns named before are no longer the same ones.
+async function settled() {
+  const t = state;
+  const { gen, colGen } = t;
+  return (await confirmCell()) && t === state && gen === t.gen && colGen === t.colGen ? t : null;
+}
+
 // Takes over what the backend says about the document after a change.
 function takeEdit(t, r) {
   t.edits = { undo: r.undo, dirty: r.dirty };
@@ -54,17 +62,23 @@ async function deleteRows() {
   });
 }
 
+// Whether the filter or sort shown needs one of `cols`; says so if it does.
+function isUsed(cols) {
+  const used = (state.applied?.conditions ?? []).map((f) => f.col).filter((c) => c !== "").map(Number);
+  if (state.sort) used.push(state.sort.col);
+  const busy = used.find((c) => cols.includes(c));
+  if (busy !== undefined) setMessage(tr("deleteUsedColumn", { col: columnLabel(busy) }), true);
+  return busy !== undefined;
+}
+
 async function deleteColumns(picked = null) {
-  if (!(await confirmCell())) return;
-  const t = state;
+  const t = await settled();
+  if (!t) return;
   const sel = selection();
   if (!picked && !sel) return;
   const cols = [...(picked ?? sel.cols)].sort((a, b) => a - b);
   if (cols.length >= t.lay.shown.length) { setMessage(tr("deleteAllColumns"), true); return; }
-  const used = (t.applied?.conditions ?? []).map((f) => f.col).filter((c) => c !== "").map(Number);
-  if (t.sort) used.push(t.sort.col);
-  const busy = used.find((c) => cols.includes(c));
-  if (busy !== undefined) { setMessage(tr("deleteUsedColumn", { col: columnLabel(busy) }), true); return; }
+  if (isUsed(cols)) return;
   await changeDocument(t, async (current) => {
     const r = await invoke("delete_columns", { tab: t.id, cols });
     if (!current()) return;
@@ -82,10 +96,101 @@ function deleteSelected() {
   else setMessage(tr("deleteWhat"), true);
 }
 
+// Adds as many empty rows as are selected, above or below them. With a filter
+// or sort they go next to the same row there and in the document.
+async function addRows(below) {
+  if (!(await confirmCell())) return;
+  const t = state;
+  const sel = selection();
+  const none = isBare();
+  if (!none && (!sel || sel.to < sel.from)) return;
+  const count = none ? 1 : sel.to - sel.from + 1;
+  const after = none || below;
+  const request = { tab: t.id, at: none ? 0 : source(below ? sel.to : sel.from), after, count, view: t.view !== null };
+  await changeDocument(t, async (current) => {
+    const r = await invoke("add_rows", request);
+    if (!current()) return;
+    const col = t.selCol >= 0 ? -1 : t.activeCol;
+    takeEdit(t, r);
+    afterEdit(t, tr("rowsAdded", { rows: rowsText(count) }));
+    if (t !== state) return;
+    const d = none ? 0 : below ? sel.to + 1 : sel.from;
+    select(d, col);
+    keepRowInView(d);
+  });
+}
+
+// Whether the document has nothing but its column names, so no row to select.
+const isBare = () => state.id !== null && !state.view && state.totalRows > 0 && dataRows() === 0;
+
+// Where the column being named in the dialog goes.
+let newColumn = null;
+
+// Adds a column left or right of column `c`, asking for its name if columns
+// have one.
+async function addColumn(c, right) {
+  const t = await settled();
+  if (!t) return;
+  if (t.applying) { setMessage(tr("editWhileApplying"), true); return; }
+  newColumn = { t, c, right, colGen: t.colGen };
+  if (!t.headerOn) { insertColumn(null); return; }
+  $("column-name").value = "";
+  columnNote("");
+  if (!$("column-dialog").open) $("column-dialog").showModal();
+}
+
+function columnNote(text) {
+  $("column-note").textContent = text;
+  $("column-note").className = "save-note error";
+}
+
+// The column goes next to `c` in the file and on screen.
+async function insertColumn(name) {
+  const { t, c, right, colGen } = newColumn;
+  // An undo pressed just before has given the columns other numbers.
+  if (colGen !== t.colGen) { $("column-dialog").close(); return; }
+  const at = right ? c + 1 : c;
+  await changeDocument(t, async (current) => {
+    let r;
+    try {
+      r = await invoke("add_column", { tab: t.id, at, name });
+    } catch (e) {
+      // The dialog stays open, so the name can be changed.
+      if (!$("column-dialog").open) throw e;
+      columnNote(errorText(e));
+      return;
+    }
+    if (!current()) return;
+    $("column-dialog").close();
+    renumberColumns(t, (x) => (x >= at ? x + 1 : x));
+    t.widths[at] = Math.max(DEFAULT_COL_W, Math.min(360, 24 + 8 * displayLength(name ?? "")));
+    t.order.splice(t.order.indexOf(right ? c : c + 1) + (right ? 1 : 0), 0, at);
+    layout(t);
+    takeEdit(t, r);
+    t.cuts.push({ added: at, undo: r.undo });
+    afterEdit(t, tr("columnAdded"));
+    if (t === state) { selectColumn(at); scrollToColumn(at); }
+  });
+}
+
+$("column-ok").addEventListener("click", () => insertColumn($("column-name").value));
+$("column-cancel").addEventListener("click", () => $("column-dialog").close());
+$("column-name").addEventListener("input", () => columnNote(""));
+onEnter("column-name", () => insertColumn($("column-name").value));
+
+// Ctrl+Shift+=: above the selected rows or left of the selected columns.
+function addSelected() {
+  const sel = selection();
+  if (sel?.kind === "rows" || isBare()) addRows(false);
+  else if (sel?.kind === "cols") addColumn(sel.cols[0], false);
+  else setMessage(tr("addWhat"), true);
+}
+
 // ---------- column numbers ----------
 
 // `to` gives the new number of a column, or -1 if it is gone.
 function renumberColumns(t, to) {
+  t.colGen++;
   $("r-col").value = ""; // the replace dialog starts with the column used last
   const widths = [];
   t.widths.forEach((w, c) => { if (to(c) >= 0) widths[to(c)] = w; });
@@ -113,6 +218,22 @@ function cutColumns(t, cols) {
   renumberColumns(t, (c) => (gone.has(c) ? -1 : c - cols.filter((g) => g < c).length));
   t.cuts.push({ cols, kept, frozen, frozenNow: t.frozenThrough });
   layout(t);
+}
+
+// Whether the next undo takes out a column that the filter or sort needs.
+function undoNeedsColumn(t) {
+  const last = t.cuts.at(-1);
+  return last?.added !== undefined && last.undo === t.edits.undo && isUsed([last.added]);
+}
+
+// Undoes the last deletion or addition of columns; returns how many.
+function undoColumns(t) {
+  const { added } = t.cuts.at(-1);
+  if (added === undefined) return pasteColumns(t);
+  t.cuts.pop();
+  renumberColumns(t, (c) => (c === added ? -1 : c > added ? c - 1 : c));
+  layout(t);
+  return 1;
 }
 
 // Puts back the columns that were last taken out.

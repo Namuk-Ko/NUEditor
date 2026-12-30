@@ -184,6 +184,8 @@ function headerMenu(c, x, y) {
     { label: tr("hideColumn"), action: () => hideColumns(cols), disabled: cols.length >= shown.length },
     { label: tr("showHidden", { n: hiddenCount }), action: showAllColumns, disabled: hiddenCount === 0 },
     "-",
+    { label: tr("addColumnLeft"), hint: "Ctrl+Shift+=", action: () => addColumn(c, false), disabled: busy },
+    { label: tr("addColumnRight"), action: () => addColumn(c, true), disabled: busy },
     { label: tr("deleteColumns", { columns: tr("columns", { n: cols.length }) }), hint: "Ctrl+-", action: () => deleteColumns(cols), disabled: busy || cols.length >= shown.length },
   ]);
 }
@@ -200,6 +202,8 @@ function cellMenu(d, c, x, y) {
     { label: tr("copyRow"), hint: "Ctrl+Shift+C", action: () => copySelection({ wholeRows: true }), disabled: kind === "cols" },
     { label: tr("copyWithNames"), action: () => copySelection({ names: true }) },
     "-",
+    { label: tr("addRowsAbove", { rows }), hint: kind === "rows" ? "Ctrl+Shift+=" : "", action: () => addRows(false), disabled: state.applying || kind === "cols" },
+    { label: tr("addRowsBelow", { rows }), action: () => addRows(true), disabled: state.applying || kind === "cols" },
     { label: tr("deleteRows", { rows }), hint: kind === "rows" ? "Ctrl+-" : "", action: deleteRows, disabled: state.applying || (kind === "cols" && !all) },
     { label: tr("deleteColumns", { columns }), hint: kind === "cols" ? "Ctrl+-" : "", action: () => deleteColumns(), disabled: state.applying || all },
     "-",
@@ -220,7 +224,10 @@ viewport.addEventListener("contextmenu", (e) => {
     return;
   }
   const hit = rowTarget(e);
-  if (!hit) return;
+  if (!hit) {
+    if (isBare()) showMenu(e.clientX, e.clientY, [{ label: tr("addRow"), hint: "Ctrl+Shift+=", action: () => addRows(true) }]);
+    return;
+  }
   // A click on the selection is about all of it.
   const sel = selection();
   const inside = sel && hit.d >= sel.from && hit.d <= sel.to

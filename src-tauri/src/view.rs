@@ -287,7 +287,7 @@ const NUM: u32 = u32::MAX;
 const EMPTY: u32 = u32::MAX - 1;
 
 /// Orders `rows` by column `col`: numbers by value, then text by bytes, with
-/// empty cells always last. Ties keep file order.
+/// empty cells always last. Ties keep the order of `rows`.
 pub fn sort(
     doc: &Document,
     rows: &[u32],
@@ -308,13 +308,15 @@ pub fn sort(
             edited_cells.extend_from_slice(doc.cell_raw(r as usize, col).unwrap_or(b""));
         }
     }
-    let key = |r: u32| {
+    // `row` is the place in `rows`, which settles ties.
+    let key = |row: u32| {
+        let r = rows[row as usize];
         let raw = doc.cell_raw(r as usize, col).unwrap_or(b"");
         let value = parse::cell_value(raw, qa);
         if value.is_empty() {
-            Key { prefix: 0, a: 0, len: EMPTY, row: r }
+            Key { prefix: 0, a: 0, len: EMPTY, row }
         } else if let Some(v) = parse_num(&value) {
-            Key { prefix: 0, a: v.to_bits(), len: NUM, row: r }
+            Key { prefix: 0, a: v.to_bits(), len: NUM, row }
         } else {
             let copy = edited.get(&r);
             Key {
@@ -323,7 +325,7 @@ pub fn sort(
                 len: raw.len() as u32
                     | if raw.first() == Some(&b'"') { QUOTED } else { 0 }
                     | if copy.is_some() { EDITED } else { 0 },
-                row: r,
+                row,
             }
         }
     };
@@ -332,7 +334,7 @@ pub fn sort(
         if cancelled() {
             return Err("cancelled".into());
         }
-        keys.par_extend(chunk.par_iter().map(|&r| key(r)));
+        keys.par_extend((0..chunk.len()).into_par_iter().map(|i| key((k * CHUNK + i) as u32)));
         done.store((k * CHUNK + chunk.len()) as u64, Relaxed);
     }
     if cancelled() {
@@ -358,7 +360,7 @@ pub fn sort(
         } else if rx == 0 {
             let (a, b) = (f64::from_bits(x.a), f64::from_bits(y.a));
             if a == b && a.abs() >= (1u64 << 53) as f64 {
-                let cell = |k: &Key| parse::cell_value(doc.cell_raw(k.row as usize, col).unwrap_or(b""), qa);
+                let cell = |k: &Key| parse::cell_value(doc.cell_raw(rows[k.row as usize] as usize, col).unwrap_or(b""), qa);
                 order(a, &cell(x), b, &cell(y))
             } else {
                 a.partial_cmp(&b).unwrap_or(Ordering::Equal)
@@ -379,7 +381,7 @@ pub fn sort(
         let ord = if desc { ord.reverse() } else { ord };
         ord.then(x.row.cmp(&y.row))
     });
-    Ok(keys.into_iter().map(|k| k.row).collect())
+    Ok(keys.into_par_iter().map(|k| rows[k.row as usize]).collect())
 }
 
 #[cfg(test)]

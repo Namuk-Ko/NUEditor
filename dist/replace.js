@@ -141,11 +141,11 @@ function afterEdit(t, message) {
 async function undoReplace() {
   if (!(await confirmCell())) return;
   const t = state;
-  if (t.edits.undo === 0 || t.applying) return;
+  if (t.edits.undo === 0 || t.applying || undoNeedsColumn(t)) return;
   await changeDocument(t, async (current) => {
     const r = await invoke("undo", { tab: t.id });
     if (!current()) return;
-    const columns = r.shape === "columns" ? pasteColumns(t) : 0;
+    const columns = r.shape === "columns" ? undoColumns(t) : 0;
     takeEdit(t, r);
     const row = r.row && rowNumber(r.row.id, t);
     if (r.row) { showRow(t, r.row, row > 0 ? tr("undoneRow", { row }) : tr("undone", { what: rowsText(1) })); return; }

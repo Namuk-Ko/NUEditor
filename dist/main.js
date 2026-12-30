@@ -17,6 +17,7 @@ function blankTab() {
     path: null,
     closed: false,
     gen: 0,           // bumps on every (re)open
+    colGen: 0,        // bumps when columns get other numbers; see shape.js
     cacheGen: next(), // bumps whenever the row source changes
     totalRows: 0,     // records in the file, including the header row
     cache: new Map(),
@@ -63,7 +64,7 @@ function blankTab() {
     msgError: false,
     progress: 0,
     edits: { undo: 0, dirty: false }, // changes that can be undone; unsaved changes
-    cuts: [],         // deleted columns, for undo; see shape.js
+    cuts: [],         // columns deleted or added, for undo; see shape.js
   };
 }
 
@@ -217,7 +218,7 @@ async function closeTab(t) {
 
 // ---------- open / load ----------
 
-const openDialog = () => ["save-dialog", "replace-dialog", "discard-dialog"].map($).find((d) => d.open);
+const openDialog = () => ["save-dialog", "replace-dialog", "column-dialog", "discard-dialog"].map($).find((d) => d.open);
 
 // Opens files in new tabs, one after another so they keep their order. A file
 // that is open already is shown instead.
@@ -556,6 +557,7 @@ const ERRORS = [
   [/^the cell has changed/, "err.cellChanged"],
   [/^the text does not exist in/, "err.textEncoding"],
   [/^the cell cannot hold this text/, "err.cellCannotHold"],
+  [/^a cell would run into/, "err.cellRunsOn"],
   [/^too many changes to keep/, "err.tooManyChanges"],
   [/^a row is too long/, "err.recordTooLong"],
   [/^the file is open/, "err.fileOpen"],
@@ -847,6 +849,8 @@ window.addEventListener("keydown", (e) => {
   }
   else if (mod && key === "a") { e.preventDefault(); selectAll(); }
   else if (mod && key === "-") { e.preventDefault(); deleteSelected(); }
+  // The key is "=" with Shift, and "+" on a number pad or other layouts.
+  else if (mod && (key === "+" || (key === "=" && e.shiftKey))) { e.preventDefault(); addSelected(); }
   else if (state.path && navigate(e)) { e.preventDefault(); viewport.focus(); }
 });
 
