@@ -1,15 +1,20 @@
 //! An opened file: memory map plus record index. Row reads and searches go
 //! straight to the mapped bytes, so memory use tracks the index, not the file.
 //! Rows changed by a replace are kept in memory and read from there instead.
+//! Rows are named by their number in the file (an id), also after others were
+//! deleted; `id_at` and `pos_of` turn places into ids and back.
 
 use crate::delimiter::{self, Verdict};
 use crate::matcher::Matcher;
+use crate::shape::{Map, Shape};
 use crate::{index, parse, text};
 use encoding_rs::Encoding;
 use memmap2::Mmap;
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 
@@ -33,16 +38,41 @@ struct Base {
     starts: Vec<u64>,
 }
 
-/// Changed rows: file row to the new record, in the file's encoding and
-/// without a line end. A new version is made for every change, so readers of
-/// an older one are never disturbed.
+/// A changed row: its new record, in the file's encoding and without a line
+/// end, with the columns there were when it was changed.
+#[derive(Clone)]
+pub(crate) struct Row {
+    pub rec: Arc<[u8]>,
+    pub layout: usize,
+}
+
+/// Everything changed since the file was opened. A new version is made for
+/// every change, so readers of an older one are never disturbed.
 #[derive(Clone, Default)]
 pub(crate) struct Edits {
-    pub rows: BTreeMap<usize, Arc<[u8]>>,
-    /// Memory the rows take, as counted by `entry_bytes`.
+    /// By id. Rows deleted after they were changed stay, for undo.
+    pub rows: BTreeMap<usize, Row>,
+    pub shape: Shape,
+    /// Memory the rows take, as counted by `entry_bytes`, and the shape.
     pub bytes: usize,
     /// Different for every version that has changes.
     pub version: u64,
+}
+
+impl Edits {
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.shape.is_file()
+    }
+
+    /// Memory the changed rows take.
+    pub fn row_bytes(&self) -> usize {
+        self.bytes - self.shape.bytes()
+    }
+
+    /// The number of the columns now in use.
+    pub fn layout(&self) -> usize {
+        self.shape.cols.as_ref().map_or(0, |c| c.current())
+    }
 }
 
 /// Memory one changed row takes: its bytes and its place in the map.
@@ -106,7 +136,7 @@ impl Document {
         Ok(Self { base, edits: Arc::default(), delim, quote_aware, enc, suspect_quotes })
     }
 
-    /// The same file with other changed rows.
+    /// The same file with other changes.
     pub(crate) fn with_edits(&self, edits: Edits) -> Self {
         Self {
             base: self.base.clone(),
@@ -149,7 +179,8 @@ impl Document {
         let mut budget = 1 << 20;
         let mut rows = Vec::new();
         for i in 0..self.row_count().min(300) {
-            let rec = self.record(i);
+            let rec = self.raw(self.id_at(i)).0;
+            let rec = &rec[..rec.len().min(MAX_RECORD_BYTES)];
             if rec.len() > budget || rows.len() == 200 {
                 break;
             }
@@ -170,7 +201,32 @@ impl Document {
     }
 
     pub fn row_count(&self) -> usize {
+        self.edits.shape.order.as_ref().map_or(self.starts().len(), |o| o.len())
+    }
+
+    /// Ids are below this.
+    pub fn id_end(&self) -> usize {
         self.starts().len()
+    }
+
+    /// The row at place `pos`, which must be below `row_count`.
+    pub fn id_at(&self, pos: usize) -> usize {
+        self.edits.shape.order.as_ref().map_or(pos, |o| o.id_at(pos))
+    }
+
+    /// Where row `id` is, or None if it was deleted.
+    pub fn pos_of(&self, id: usize) -> Option<usize> {
+        self.edits.shape.order.as_ref().map_or(Some(id), |o| o.pos_of(id))
+    }
+
+    /// The rows at `places`. Only for files with at most `u32::MAX` rows.
+    pub fn ids(&self, places: Range<usize>) -> Vec<u32> {
+        let Some(order) = &self.edits.shape.order else {
+            return (places.start as u32..places.end as u32).collect();
+        };
+        let mut out = Vec::with_capacity(places.len());
+        order.ids(places).for_each(|run| out.extend(run.start as u32..run.end as u32));
+        out
     }
 
     pub(crate) fn delim(&self) -> &parse::Delim {
@@ -178,26 +234,46 @@ impl Document {
     }
 
     /// Row `i` cut to `MAX_RECORD_BYTES`, for reading and searching.
-    pub(crate) fn record(&self, i: usize) -> &[u8] {
-        if let Some(rec) = self.edits.rows.get(&i) {
-            return &rec[..rec.len().min(MAX_RECORD_BYTES)];
-        }
-        let rec = self.bytes_of(i);
-        parse::trim_eol(&rec[..rec.len().min(MAX_RECORD_BYTES)])
+    pub(crate) fn record(&self, i: usize) -> Cow<'_, [u8]> {
+        let (rec, map) = self.cut(i);
+        self.with_columns(rec, map)
+    }
+
+    /// The same, before deleted columns are taken out.
+    fn cut(&self, i: usize) -> (&[u8], Option<&Map>) {
+        let (rec, map) = self.raw(i);
+        (&rec[..rec.len().min(MAX_RECORD_BYTES)], map)
+    }
+
+    fn with_columns<'a>(&self, rec: &'a [u8], map: Option<&Map>) -> Cow<'a, [u8]> {
+        map.map_or(Cow::Borrowed(rec), |m| m.apply(rec, &self.delim, self.quote_aware))
+    }
+
+    /// Row `i` as it is kept, and where to find the current columns in it if
+    /// it was kept with others.
+    fn raw(&self, i: usize) -> (&[u8], Option<&Map>) {
+        let (rec, layout) = match self.edits.rows.get(&i) {
+            Some(row) => (&row.rec[..], row.layout),
+            None => (parse::trim_eol(self.bytes_of(i)), 0),
+        };
+        (rec, self.edits.shape.cols.as_ref().and_then(|c| c.map(layout)))
+    }
+
+    /// Whether row `i` is too long to read in full other than for saving.
+    pub(crate) fn is_long(&self, i: usize) -> bool {
+        self.raw(i).0.len() > MAX_RECORD_BYTES
     }
 
     /// Row `i` however long it is, for saving.
-    pub(crate) fn full_record(&self, i: usize) -> &[u8] {
-        match self.edits.rows.get(&i) {
-            Some(rec) => rec,
-            None => parse::trim_eol(self.bytes_of(i)),
-        }
+    pub(crate) fn full_record(&self, i: usize) -> Cow<'_, [u8]> {
+        let (rec, map) = self.raw(i);
+        self.with_columns(rec, map)
     }
 
-    /// Bytes of row `i`, without touching the file.
+    /// Bytes row `i` is kept in, without touching the file.
     pub(crate) fn record_len(&self, i: usize) -> usize {
-        if let Some(rec) = self.edits.rows.get(&i) {
-            return rec.len();
+        if let Some(row) = self.edits.rows.get(&i) {
+            return row.rec.len();
         }
         let end = self.starts().get(i + 1).map_or(self.data().len(), |&e| e as usize);
         end - self.starts()[i] as usize
@@ -228,10 +304,10 @@ impl Document {
     /// file. Each cell is cut to `max_chars` characters for display.
     pub fn rows(&self, start: usize, count: usize, max_chars: usize) -> Vec<Vec<String>> {
         let end = self.row_count().min(start.saturating_add(count));
-        (start.min(end)..end).map(|i| self.display_cells(i, max_chars)).collect()
+        (start.min(end)..end).map(|i| self.display_cells(self.id_at(i), max_chars)).collect()
     }
 
-    /// Display cells for each listed file row (a filter/sort result).
+    /// Display cells for each listed row (a filter/sort result).
     pub fn rows_at(&self, ids: &[u32], max_chars: usize) -> Vec<Vec<String>> {
         ids.iter().map(|&i| self.display_cells(i as usize, max_chars)).collect()
     }
@@ -239,7 +315,7 @@ impl Document {
     fn display_cells(&self, i: usize, max_chars: usize) -> Vec<String> {
         let mut budget = ROW_CHAR_BUDGET;
         let mut cells = Vec::new();
-        for cell in parse::split_record(self.record(i), &self.delim, self.quote_aware) {
+        for cell in parse::split_record(&self.record(i), &self.delim, self.quote_aware) {
             if budget == 0 {
                 cells.push("...".to_string());
                 break;
@@ -259,16 +335,17 @@ impl Document {
 
     /// Every cell of row `i` in full, for copying.
     pub fn full_cells(&self, i: usize) -> Vec<String> {
-        parse::split_record(self.full_record(i), &self.delim, self.quote_aware)
+        parse::split_record(&self.full_record(i), &self.delim, self.quote_aware)
             .iter()
             .map(|c| text::decode(self.enc, c))
             .collect()
     }
 
     /// Raw bytes of cell `col` in row `i` (quotes included), borrowed from the
-    /// map; `None` if the row has fewer cells.
+    /// file or the changed row; `None` if the row has fewer cells.
     pub(crate) fn cell_raw(&self, i: usize, col: usize) -> Option<&[u8]> {
-        parse::nth_cell(self.record(i), &self.delim, self.quote_aware, col)
+        let (rec, map) = self.cut(i);
+        parse::nth_cell(rec, &self.delim, self.quote_aware, map.map_or(col, |m| m.get(col)))
     }
 
     /// Tests whole rows with `m`: a row matches if the value of a cell does.
@@ -308,29 +385,39 @@ impl Document {
             .or_else(|| view[from..].par_iter().position_last(matches).map(|p| p + from))
     }
 
-    /// Finds the first row at or after `from_row` that matches, wrapping to
-    /// the top of the file.
+    /// Place of the first row at or after place `from_row` that matches,
+    /// wrapping to the top.
     pub fn find(&self, m: &Matcher, from_row: usize) -> Option<usize> {
         let n = self.row_count();
         let from = from_row.min(n);
         let test = self.row_test(m);
         let first = |lo, hi| {
-            self.windows(lo, hi, SEARCH_WINDOW).into_par_iter().find_map_first(|(a, b)| test.first_in(a, b))
+            let ids = self.id_span(lo, hi);
+            self.windows(ids.start, ids.end, SEARCH_WINDOW).into_par_iter().find_map_first(|(a, b)| test.first_in(a, b))
         };
-        first(from, n).or_else(|| first(0, from))
+        first(from, n).or_else(|| first(0, from)).and_then(|id| self.pos_of(id))
     }
 
-    /// Finds the last row before `before_row` that matches, wrapping to the
-    /// end of the file.
+    /// Place of the last row before place `before_row` that matches, wrapping
+    /// to the end.
     pub fn find_back(&self, m: &Matcher, before_row: usize) -> Option<usize> {
         let n = self.row_count();
         let end = before_row.min(n);
         let test = self.row_test(m);
-        let last = |lo, hi| self.windows(lo, hi, BACK_WINDOW).into_par_iter().find_map_last(|(a, b)| test.last_in(a, b));
-        last(0, end).or_else(|| last(end, n))
+        let last = |lo, hi| {
+            let ids = self.id_span(lo, hi);
+            self.windows(ids.start, ids.end, BACK_WINDOW).into_par_iter().find_map_last(|(a, b)| test.last_in(a, b))
+        };
+        last(0, end).or_else(|| last(end, n)).and_then(|id| self.pos_of(id))
     }
 
-    /// Splits rows `[lo, hi)` into row ranges of about `size` bytes.
+    /// Ids that take in the rows at places `[lo, hi)` and no other row left.
+    fn id_span(&self, lo: usize, hi: usize) -> Range<usize> {
+        let id = |pos| if pos < self.row_count() { self.id_at(pos) } else { self.id_end() };
+        id(lo)..id(hi)
+    }
+
+    /// Splits the file rows `[lo, hi)` into row ranges of about `size` bytes.
     /// They end between rows, so no match is cut by a window edge.
     fn windows(&self, lo: usize, hi: usize, size: usize) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
@@ -360,7 +447,13 @@ pub(crate) struct RowTest<'a> {
 
 impl RowTest<'_> {
     pub fn matches(&self, row: usize) -> bool {
-        self.matches_record(self.doc.record(row))
+        // Taking the deleted columns out costs more than a look at the bytes.
+        if let (true, (rec, Some(_))) = (self.scan, self.doc.cut(row)) {
+            if self.m.candidate(rec).is_none() {
+                return false;
+            }
+        }
+        self.matches_record(&self.doc.record(row))
     }
 
     pub fn matches_record(&self, rec: &[u8]) -> bool {
@@ -371,18 +464,23 @@ impl RowTest<'_> {
             && self.doc.cell_spans(rec).any(|(s, e)| self.m.is_match(&parse::cell_value(&rec[s..e], self.doc.quote_aware)))
     }
 
-    /// First matching row in `[a, b)`. The file bytes of a changed row are
-    /// stale, so changed rows are tested on their own, and the scan of the
-    /// file stops at the first of them that matches.
+    /// Whether `row` was changed, is still there and matches.
+    fn changed(&self, row: usize) -> bool {
+        self.doc.pos_of(row).is_some() && self.matches(row)
+    }
+
+    /// First matching row with an id in `[a, b)`. The file bytes of a changed
+    /// row are stale, so changed rows are tested on their own, and the scan of
+    /// the file stops at the first of them that matches.
     fn first_in(&self, a: usize, b: usize) -> Option<usize> {
-        let edited = self.doc.edits.rows.range(a..b).map(|(&r, _)| r).find(|&r| self.matches(r));
+        let edited = self.doc.edits.rows.range(a..b).map(|(&r, _)| r).find(|&r| self.changed(r));
         self.scan_first(a, edited.unwrap_or(b)).or(edited)
     }
 
     /// Last matching row in `[a, b)`: the last changed row that matches, or a
     /// row after it found in the file.
     fn last_in(&self, a: usize, b: usize) -> Option<usize> {
-        let edited = self.doc.edits.rows.range(a..b).rev().map(|(&r, _)| r).find(|&r| self.matches(r));
+        let edited = self.doc.edits.rows.range(a..b).rev().map(|(&r, _)| r).find(|&r| self.changed(r));
         let mut hit = edited;
         let mut row = edited.map_or(a, |r| r + 1);
         while let Some(r) = self.scan_first(row, b) {
@@ -393,7 +491,7 @@ impl RowTest<'_> {
     }
 
     /// First unchanged row in `[a, b)` that matches, scanning the file bytes
-    /// in one go.
+    /// in one go. A hit can be in a deleted row or column.
     fn scan_first(&self, mut a: usize, b: usize) -> Option<usize> {
         let (data, starts) = (self.doc.data(), self.doc.starts());
         let end = starts.get(b).map_or(data.len(), |&s| s as usize);
@@ -408,6 +506,13 @@ impl RowTest<'_> {
                 0
             };
             let row = a + starts[a..b].partition_point(|&s| s <= (lo + pos) as u64) - 1;
+            if let Some(order) = &self.doc.edits.shape.order {
+                let left = order.next_id(row).unwrap_or(b);
+                if left != row {
+                    a = left;
+                    continue;
+                }
+            }
             if !self.doc.is_edited(row) && self.matches(row) {
                 return Some(row);
             }

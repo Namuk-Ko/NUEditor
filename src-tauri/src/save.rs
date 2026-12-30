@@ -36,7 +36,7 @@ pub struct Options<'a> {
     /// Write substitutes for characters that cannot be converted. Without it
     /// nothing is saved when there are any.
     pub allow_lossy: bool,
-    /// Replace while writing, in every row but the file row given (a header).
+    /// Replace while writing, in every row but the one given (a header).
     pub replace: Option<(&'a Replacer, Option<usize>)>,
 }
 
@@ -45,7 +45,7 @@ pub struct Outcome {
     pub saved: bool,
     pub rows: u64,
     pub lossy_rows: u64,
-    /// File row of the first row with a character that cannot be converted.
+    /// Id of the first row with a character that cannot be converted.
     pub first_lossy: Option<u64>,
 }
 
@@ -77,10 +77,10 @@ impl Converter<'_> {
     /// `last` is true for the row that ends the new file.
     fn write_row(&self, i: usize, last: bool, out: &mut Vec<u8>) -> bool {
         let replaced = match self.replace {
-            Some((r, head)) if head != Some(i) => r.rewrite(self.doc, self.doc.full_record(i)),
+            Some((r, head)) if head != Some(i) => r.rewrite(self.doc, &self.doc.full_record(i)),
             _ => None,
         };
-        let rec = replaced.as_ref().map_or_else(|| self.doc.full_record(i), |c| &c.rec[..]);
+        let rec = &*replaced.map_or_else(|| self.doc.full_record(i), |c| c.rec.into());
         let mut joined = Vec::new();
         // A record with an unclosed quote is last in the file, but sorting can
         // move it up, where a plain copy would swallow the rows after it.
@@ -172,7 +172,7 @@ fn batch(start: usize, rows: usize, len: impl Fn(usize) -> usize) -> Vec<Range<u
     parts
 }
 
-/// Saves `rows` (file rows, in order) to `path`. The data goes to a temporary
+/// Saves `rows` (ids, in order) to `path`. The data goes to a temporary
 /// file next to it first, so a failed or cancelled save leaves nothing behind
 /// and an existing file is only replaced by a complete one.
 pub fn save<R>(

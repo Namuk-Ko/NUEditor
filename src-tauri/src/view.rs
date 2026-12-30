@@ -1,5 +1,5 @@
 //! Filtering and sorting without a database. Both scan the memory map in
-//! parallel and return file rows, so nothing is copied up front.
+//! parallel and return row ids, so nothing is copied up front.
 
 use crate::doc::{Document, RowTest};
 use crate::matcher::Matcher;
@@ -215,13 +215,14 @@ impl<'a> Condition<'a> {
             // The whole row matches if any of its cells does.
             (None, None) => {
                 let rec = doc.record(r);
-                doc.cell_spans(rec).any(|(s, e)| test(&rec[s..e]))
+                let found = doc.cell_spans(&rec).any(|(s, e)| test(&rec[s..e]));
+                found
             }
         }
     }
 }
 
-/// File rows in `[first, row_count)` that pass `f`, in file order.
+/// Rows at the places `[first, row_count)` that pass `f`, in order.
 pub fn filter(
     doc: &Document,
     first: usize,
@@ -230,7 +231,7 @@ pub fn filter(
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<u32>, String> {
     let n = doc.row_count();
-    if n > u32::MAX as usize {
+    if doc.id_end() > u32::MAX as usize {
         return Err("too many rows to filter".into());
     }
     let patterns = f.conditions.iter().map(|c| Pattern::new(doc.enc, c)).collect::<Result<Vec<_>, _>>()?;
@@ -250,7 +251,7 @@ pub fn filter(
             return Err("cancelled".into());
         }
         let hi = (lo + CHUNK).min(n);
-        out.par_extend((lo..hi).into_par_iter().filter(|&r| test(r)).map(|r| r as u32));
+        out.par_extend(doc.ids(lo..hi).into_par_iter().filter(|&r| test(r as usize)));
         done.store((hi - first) as u64, Relaxed);
         lo = hi;
     }

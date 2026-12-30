@@ -62,7 +62,8 @@ function blankTab() {
     msg: "",
     msgError: false,
     progress: 0,
-    edits: { undo: 0, dirty: false }, // replaces that can be undone; unsaved changes
+    edits: { undo: 0, dirty: false }, // changes that can be undone; unsaved changes
+    cuts: [],         // deleted columns, for undo; see shape.js
   };
 }
 
@@ -71,7 +72,7 @@ let state = blankTab(); // the active tab
 
 const offset = (t = state) => (t.headerOn && t.totalRows > 0 ? 1 : 0);
 const dataRows = () => (state.view ? state.view.count : Math.max(0, state.totalRows - offset()));
-// Index into the current row source: a view position, or a file row.
+// Index into the current row source: a view position, or a row.
 const source = (d) => (state.view ? d : d + offset());
 
 function setMessage(text, isError = false, t = state) {
@@ -113,7 +114,7 @@ function paintButtons() {
   const ready = state.totalRows > 0;
   for (const id of ["btn-find", "btn-prev"]) $(id).disabled = !ready;
   for (const id of ["btn-save", "btn-apply", "btn-clear", "btn-replace"]) $(id).disabled = !ready || state.applying;
-  $("btn-undo").disabled = !ready || state.applying || state.edits.undo === 0;
+  $("btn-undo").disabled = state.applying || state.edits.undo === 0;
   $("opt-header").disabled = state.applying;
 }
 
@@ -255,6 +256,7 @@ async function openPath(path, t = null) {
   // Kept until a file opens, as reopening twice in a row clears it only once.
   t.dropped ||= t.applied !== null || t.sort !== null;
   t.edits = { undo: 0, dirty: false }; // the backend starts the file afresh
+  t.cuts = [];
   Object.assign(t, {
     path, totalRows: 0, widths: [], order: [], hidden: new Set(), frozenThrough: -1, frozenRows: 0,
     anchor: null,
@@ -373,7 +375,7 @@ function getRow(src) {
 }
 
 async function fetchBlock(t, b) {
-  if (t.pending.has(b) || t.id === null) return;
+  if (t.pending.has(b) || t.id === null || undoing) return;
   const cacheGen = t.cacheGen;
   const inView = t.view !== null;
   t.pending.add(b);
@@ -435,7 +437,7 @@ function columnLabel(c, t = state) {
   return letterName(c);
 }
 
-// Original data row number (1-based) of a file row id.
+// Number (1-based) of a data row, from its place in the document.
 const rowNumber = (id, t = state) => id - offset(t) + 1;
 
 // ---------- search / goto ----------
@@ -578,10 +580,10 @@ function errorText(e) {
 
 // Filters and sorts the active tab. `what` says what the user did: "filter"
 // applies the conditions in the bar, while "sort" and "header" keep the ones
-// already applied, whatever the bar shows by now.
-async function applyView(what, prevSort = state.sort) {
-  const t = state;
-  if (t.totalRows === 0 || t.applying || t.id === null) return;
+// already applied, whatever the bar shows by now. "refresh" does the same after
+// rows came back, and then says `message`.
+async function applyView(what, prevSort = state.sort, t = state, message = "") {
+  if (t.totalRows === 0 || t.applying || t.id === null || (undoing && what !== "refresh")) return;
   const prevApplied = t.applied;
   if (what === "filter") {
     readConditions();
@@ -631,9 +633,11 @@ async function applyView(what, prevSort = state.sort) {
     const secs = (info.ms / 1000).toFixed(2);
     const done = what === "sort" && !t.sort ? tr("sortCleared")
       : what === "sort" || !f ? tr("sorted") : tr("filterResult", { rows: rowsText(info.count) });
-    setMessage(tr("timed", { what: done, secs }), false, t);
+    setMessage(message || tr("timed", { what: done, secs }), false, t);
   } catch (e) {
     if (stale()) return;
+    // The result shown lacks the rows that came back.
+    if (what === "refresh") { clearView(t, tr("viewCleared")); return; }
     // The backend keeps the previous result, so the conditions go back too.
     t.sort = prevSort;
     t.applied = prevApplied;
@@ -682,7 +686,7 @@ async function clearView(t, message) {
 }
 
 function toggleSort(c) {
-  if (state.totalRows === 0 || state.applying) return;
+  if (state.totalRows === 0 || state.applying || undoing) return;
   const prev = state.sort;
   if (!prev || prev.col !== c) state.sort = { col: c, desc: false };
   else if (!prev.desc) state.sort = { col: c, desc: true };
@@ -722,6 +726,7 @@ $("search").addEventListener("input", scheduleRender);
 $("search-case").addEventListener("change", scheduleRender);
 $("search-regex").addEventListener("change", scheduleRender);
 $("opt-header").addEventListener("change", () => {
+  if (undoing) { $("opt-header").checked = state.headerOn; return; }
   state.headerOn = $("opt-header").checked;
   // Row numbers and column names depend on the header row; resetting the
   // cache also drops a find that was computed with the old offset.
@@ -841,6 +846,7 @@ window.addEventListener("keydown", (e) => {
     copySelection({ wholeRows: e.shiftKey });
   }
   else if (mod && key === "a") { e.preventDefault(); selectAll(); }
+  else if (mod && key === "-") { e.preventDefault(); deleteSelected(); }
   else if (state.path && navigate(e)) { e.preventDefault(); viewport.focus(); }
 });
 

@@ -54,7 +54,7 @@ pub fn block(
 fn push_row(doc: &Document, row: usize, cols: &[usize], rest: Option<usize>, out: &mut String) {
     let rec = doc.full_record(row);
     let needed = if rest.is_some() { usize::MAX } else { cols.iter().max().map_or(0, |&c| c + 1) };
-    let spans: Vec<(usize, usize)> = doc.cell_spans(rec).take(needed).collect();
+    let spans: Vec<(usize, usize)> = doc.cell_spans(&rec).take(needed).collect();
     let more = rest.map_or(0..0, |c| c..spans.len());
     for (i, c) in cols.iter().copied().chain(more).enumerate() {
         if i > 0 {

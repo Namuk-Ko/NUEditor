@@ -48,6 +48,7 @@ function selectionSize({ kind, from, to, cols }) {
 async function startCell() {
   const t = state;
   if (editing) return;
+  if (undoing) { viewport.focus({ preventScroll: true }); return; }
   if (t.id === null || !t.selRow || t.activeCol < 0 || t.applying) {
     viewport.focus({ preventScroll: true });
     if (t.applying) setMessage(tr("editWhileApplying"), true);
@@ -120,7 +121,7 @@ async function saveCell(e, text) {
     setMessage(errorText(error), true, t);
     return false;
   }
-  t.edits = { undo: r.undo, dirty: r.dirty };
+  takeEdit(t, r);
   if (e.typed) invoke("set_typing", { on: false });
   showRow(t, r.row, tr("cellChanged", { row: rowNumber(row, t) }));
   return true;
