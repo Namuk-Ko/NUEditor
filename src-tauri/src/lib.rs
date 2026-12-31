@@ -149,11 +149,30 @@ struct AppState {
     given: Mutex<Vec<String>>,
     /// Saves under way; closing the app waits for them to clean up.
     saving: Arc<AtomicU32>,
+    /// The join last counted for the page.
+    counting: Mutex<Arc<Counting>>,
+}
+
+/// Progress of counting what a join gives.
+#[derive(Default)]
+struct Counting {
+    /// Rises with every count the page asks for.
+    ask: u64,
+    done: AtomicU64,
+    cancel: AtomicBool,
 }
 
 impl AppState {
     fn tab(&self, id: u32) -> Result<Arc<Tab>, String> {
         lock(&self.tabs).get(&id).cloned().ok_or_else(|| "tab is closed".into())
+    }
+
+    /// Whether a tab shows the file at `path`. Open files are mapped; replacing
+    /// one would pull it from under its tab.
+    fn is_open(&self, path: &std::path::Path) -> bool {
+        let open: Vec<PathBuf> = lock(&self.tabs).values().map(|t| t.path.clone()).collect();
+        // By file identity, as one file can be reached through several paths.
+        open.iter().any(|p| same_file::is_same_file(p, path).unwrap_or(false))
     }
 
     fn any_dirty(&self) -> bool {
@@ -1111,10 +1130,7 @@ fn stop_saves(state: &AppState) {
 async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> Result<SaveInfo, String> {
     let t = state.tab(tab)?;
     let doc = t.doc()?;
-    // Open files are mapped; replacing one would pull it from under its tab.
-    let open: Vec<PathBuf> = lock(&state.tabs).values().map(|t| t.path.clone()).collect();
-    // By file identity, as one file can be reached through several paths.
-    if open.iter().any(|p| same_file::is_same_file(p, &request.path).unwrap_or(false)) {
+    if state.is_open(&request.path) {
         return Err("the file is open".into());
     }
     let rows = view_rows(&t, request.view)?;
@@ -1157,6 +1173,139 @@ async fn save_as(tab: u32, request: SaveRequest, state: State<'_, AppState>) -> 
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JoinRequest {
+    /// The tab whose columns are added.
+    other: u32,
+    spec: join::Spec,
+    /// Join the filter/sort result instead of the whole file.
+    view: bool,
+    /// The first row is a header, on each side.
+    header: bool,
+    other_header: bool,
+}
+
+/// Names of all columns, however many; those without one are empty.
+#[tauri::command]
+async fn join_columns(tab: u32, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let doc = state.tab(tab)?.doc()?;
+    tauri::async_runtime::spawn_blocking(move || join::columns(&doc)).await.map_err(|e| e.to_string())
+}
+
+/// Runs `then` on the join that `request` asks for, off the UI thread. A tab
+/// in `saving` can stop it like a save.
+async fn with_join<T: Send + 'static>(
+    left: (Arc<Document>, Option<Arc<Vec<u32>>>),
+    right: Arc<Document>,
+    request: JoinRequest,
+    counting: Arc<Counting>,
+    saving: Option<Arc<Tab>>,
+    then: impl FnOnce(&join::Join<'_, &(dyn Fn(usize) -> usize + Sync)>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (doc, rows) = left;
+        let head = usize::from(request.header && doc.row_count() > 0);
+        let n = rows.as_ref().map_or(doc.row_count(), |v| v.len() + head);
+        let row_at = |i: usize| match &rows {
+            Some(v) if i >= head => v[i - head] as usize,
+            _ => doc.id_at(i),
+        };
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let j = join::Join::new(
+                &doc,
+                n,
+                &row_at as &(dyn Fn(usize) -> usize + Sync),
+                request.header,
+                &right,
+                request.other_header,
+                &request.spec,
+                &counting.done,
+                saving.as_ref().map_or(&counting.cancel, |t| &t.save_cancel),
+            )?;
+            then(&j)
+        }))
+        .unwrap_or_else(|_| Err("internal error while joining".into()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Counts what a join gives. A count still running for the page is stopped.
+#[tauri::command]
+async fn join_preview(
+    tab: u32,
+    request: JoinRequest,
+    ask: u64,
+    state: State<'_, AppState>,
+) -> Result<join::Summary, String> {
+    let (t, other) = (state.tab(tab)?, state.tab(request.other)?);
+    let left = (t.doc()?, view_rows(&t, request.view)?);
+    let counting = Arc::new(Counting { ask, ..Default::default() });
+    {
+        let mut last = lock(&state.counting);
+        // Calls can arrive out of order.
+        if last.ask > ask {
+            return Err("cancelled".into());
+        }
+        last.cancel.store(true, Relaxed);
+        *last = counting.clone();
+    }
+    with_join(left, other.doc()?, request, counting, None, |j| Ok(j.summary().clone())).await
+}
+
+/// Rows read so far by the running count.
+#[tauri::command]
+fn join_progress(state: State<'_, AppState>) -> u64 {
+    lock(&state.counting).done.load(Relaxed)
+}
+
+#[tauri::command]
+fn cancel_join_preview(state: State<'_, AppState>) {
+    lock(&state.counting).cancel.store(true, Relaxed);
+}
+
+/// Writes a join to a new file, like `save_as`. It counts once more first, with
+/// `join_progress`; then `save_progress` gives the rows written. `cancel_save`
+/// stops both.
+#[tauri::command]
+async fn join_save(
+    tab: u32,
+    request: JoinRequest,
+    path: PathBuf,
+    allow_lossy: bool,
+    state: State<'_, AppState>,
+) -> Result<SaveInfo, String> {
+    let (t, other) = (state.tab(tab)?, state.tab(request.other)?);
+    let left = (t.doc()?, view_rows(&t, request.view)?);
+    if state.is_open(&path) {
+        return Err("the file is open".into());
+    }
+    t.save_done.store(0, Relaxed);
+    t.save_cancel.store(false, Relaxed);
+    let saving = Saving::start(&state.saving);
+    let started = Instant::now();
+    let doc = left.0.clone();
+    let counting = {
+        let mut last = lock(&state.counting);
+        *last = Arc::new(Counting { ask: last.ask, ..Default::default() });
+        last.clone()
+    };
+    with_join(left, other.doc()?, request, counting, Some(t.clone()), move |j| {
+        let _saving = saving;
+        let o = j.save(&path, allow_lossy, &t.save_done, &t.save_cancel)?;
+        Ok(SaveInfo {
+            saved: o.saved,
+            rows: o.rows,
+            lossy_rows: o.lossy_rows,
+            first_lossy: o.first_lossy.and_then(|id| doc.pos_of(id as usize)).map(|p| p as u64),
+            ms: started.elapsed().as_millis(),
+            dirty: lock(&t.edit).dirty(&doc),
+        })
+    })
+    .await
 }
 
 /// Rows written so far by the running save.
@@ -1202,6 +1351,11 @@ pub fn run() {
             pick_save_path,
             save_as,
             save_progress,
+            join_columns,
+            join_preview,
+            join_progress,
+            cancel_join_preview,
+            join_save,
             cancel_save,
             replace_preview,
             replace,

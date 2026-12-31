@@ -115,7 +115,7 @@ function paintChrome() {
 function paintButtons() {
   const ready = state.totalRows > 0;
   for (const id of ["btn-find", "btn-prev"]) $(id).disabled = !ready;
-  for (const id of ["btn-save", "btn-apply", "btn-clear", "btn-replace"]) $(id).disabled = !ready || state.applying;
+  for (const id of ["btn-save", "btn-apply", "btn-clear", "btn-replace", "btn-join"]) $(id).disabled = !ready || state.applying;
   $("btn-undo").disabled = state.applying || state.edits.undo === 0;
   $("opt-header").disabled = state.applying;
 }
@@ -220,7 +220,7 @@ async function closeTab(t) {
 
 // ---------- open / load ----------
 
-const openDialog = () => ["save-dialog", "replace-dialog", "column-dialog", "discard-dialog"].map($).find((d) => d.open);
+const openDialog = () => ["save-dialog", "replace-dialog", "join-dialog", "column-dialog", "discard-dialog"].map($).find((d) => d.open);
 
 // Opens files in new tabs, one after another so they keep their order. A file
 // that is open already is shown instead.
@@ -566,6 +566,8 @@ const ERRORS = [
   [/^a cell would run into/, "err.cellRunsOn"],
   [/^too many changes to keep/, "err.tooManyChanges"],
   [/^a row is too long/, "err.recordTooLong"],
+  [/^the result has too many rows/, "joinTooMany"],
+  [/^a row has too many cells/, "joinTooWide"],
   [/^the file is open/, "err.fileOpen"],
   [/^cannot (create|write|replace) file: (.*)/s, "err.save", 2],
   [/^cancelled/, "err.cancelled"],
@@ -822,9 +824,12 @@ const typing = () => document.activeElement.matches("input:not([type=checkbox]),
 
 window.addEventListener("keydown", (e) => {
   // A dialog handles its own keys.
-  if (openDialog()) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
+  if (openDialog()) {
+    if (mod && key === "j") e.preventDefault(); // the web view would show its downloads
+    return;
+  }
   // Escape closes what is open or stops what is running.
   if (e.key === "Escape") {
     if (!menu.hidden) hideMenu();
@@ -834,6 +839,7 @@ window.addEventListener("keydown", (e) => {
   }
   if (mod && key === "o") { e.preventDefault(); pickAndOpen(); }
   else if (mod && key === "s") { e.preventDefault(); openSaveDialog(); }
+  else if (mod && key === "j") { e.preventDefault(); openJoinDialog(); }
   else if (mod && key === "h") { e.preventDefault(); openReplaceDialog(); }
   else if (mod && key === "f") { e.preventDefault(); $("search").select(); }
   else if (mod && key === "g") { e.preventDefault(); $("goto").select(); }

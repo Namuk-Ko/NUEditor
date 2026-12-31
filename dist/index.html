@@ -11,6 +11,7 @@
     <div class="group">
       <button id="btn-open" class="icon-btn" data-t-title="open.tip" data-t-aria-label="open"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 12.7V3.8a1 1 0 0 1 1-1h3.1l1.6 1.8h4.7a1 1 0 0 1 1 1v1.3M1.8 12.7l1.9-5a1 1 0 0 1 .9-.7h9.1a.7.7 0 0 1 .7 1l-1.6 4.1a1 1 0 0 1-.9.6z" /></svg></button>
       <button id="btn-save" class="icon-btn" data-t-title="saveAs.tip" data-t-aria-label="saveAs"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h7.8l2.7 2.7V12.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 .5-1zM5 2.5v3.2h5V2.5M4.8 13.5V9h6.4v4.5" /></svg></button>
+      <button id="btn-join" class="icon-btn" data-t-title="join.tip" data-t-aria-label="join"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 8a4.1 4.1 0 1 1-8.2 0 4.1 4.1 0 0 1 8.2 0zM14 8a4.1 4.1 0 1 1-8.2 0A4.1 4.1 0 0 1 14 8z" /></svg></button>
       <button id="btn-undo" class="icon-btn" data-t-title="undo.tip" data-t-aria-label="undo"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 2.8 2.6 5.8l3 3M2.8 5.8h6.4a3.7 3.7 0 0 1 0 7.4H5.4" /></svg></button>
     </div>
     <div class="group read">
@@ -145,6 +146,42 @@
       <button id="r-ok"></button>
     </div>
   </dialog>
+  <dialog id="join-dialog" class="save-dialog" aria-labelledby="join-title">
+    <h2 id="join-title" data-t="joinTitle"></h2>
+    <label><span data-t="joinFile"></span>
+      <select id="j-file"></select>
+    </label>
+    <div id="j-fields">
+      <p class="j-label" data-t="joinKeys"></p>
+      <div id="j-keys"></div>
+      <button id="j-add-key" data-t="joinAddKey"></button>
+      <div class="r-checks">
+        <label class="check"><input type="checkbox" id="j-case" checked /> <span data-t="matchCase"></span></label>
+        <label class="check"><input type="checkbox" id="j-zeros" /> <span data-t="joinZeros"></span></label>
+      </div>
+      <div class="j-label j-take-head"><span data-t="joinTake"></span>
+        <label class="check"><input type="checkbox" id="j-all" /> <span data-t="joinAll"></span></label>
+      </div>
+      <div id="j-take"></div>
+      <div class="j-pair">
+        <label><span data-t="joinUnmatched"></span>
+          <select id="j-inner"><option value="" data-t="joinKeep"></option><option value="1" data-t="joinDrop"></option></select>
+        </label>
+        <label><span data-t="joinRepeated"></span>
+          <select id="j-first"><option value="" data-t="joinEvery"></option><option value="1" data-t="joinFirst"></option></select>
+        </label>
+      </div>
+      <label class="check" id="j-view-row">
+        <input type="checkbox" id="j-view" /> <span data-t="joinView"></span> (<span id="j-view-count"></span>)
+      </label>
+    </div>
+    <p id="j-cols" class="save-hint" data-t="saveCols"></p>
+    <p id="j-note" class="save-note" role="status"></p>
+    <div class="save-buttons">
+      <button id="j-cancel" data-t="cancel"></button>
+      <button id="j-ok"></button>
+    </div>
+  </dialog>
   <dialog id="column-dialog" class="save-dialog" aria-labelledby="column-title">
     <h2 id="column-title" data-t="addColumn"></h2>
     <label><span data-t="columnName"></span>
@@ -172,6 +209,7 @@
   <script src="main.js"></script>
   <script src="save.js"></script>
   <script src="replace.js"></script>
+  <script src="join.js"></script>
   <script src="shape.js"></script>
   <script src="outside.js"></script>
 </body>
