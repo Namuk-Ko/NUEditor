@@ -1,7 +1,9 @@
 //! Judges whether the delimiter in use fits a file, from its first rows.
 
-use crate::parse::{spans, Delim};
+use crate::index;
+use crate::parse::{spans, trim_eol, Delim};
 use encoding_rs::{Encoding, EUC_KR};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 /// Delimiters worth recommending.
 const KNOWN: [&str; 7] = ["\t", ",", "|", ";", "\u{b6}", "^", "\u{1}"];
@@ -17,22 +19,52 @@ pub enum Verdict {
     Unclear,
 }
 
-/// Most common column count and how many rows have it.
-fn shape(rows: &[&[u8]], delim: &Delim, quote_aware: bool) -> (usize, usize) {
-    let mut counts: Vec<usize> = rows.iter().map(|r| spans(r, delim, quote_aware).count()).collect();
-    counts.sort_unstable();
-    counts.chunk_by(|a, b| a == b).map(|run| (run[0], run.len())).max_by_key(|&(_, n)| n).unwrap_or((1, 0))
+/// How the first rows split.
+struct Shape {
+    /// Columns of the first row.
+    first: usize,
+    /// Most common column count and how many rows have it.
+    cols: usize,
+    hits: usize,
+    rows: usize,
 }
 
-/// `rows` are the first records of the file, without blank ones.
-pub fn check(rows: &[&[u8]], current: &Delim, quote_aware: bool, enc: &'static Encoding) -> Verdict {
-    if rows.len() < 2 {
+impl Shape {
+    /// One odd row is allowed even in a short file: often a title line.
+    fn is_even(&self) -> bool {
+        self.cols > 1 && self.hits >= 2 && self.rows - self.hits <= (self.rows / 10).max(1)
+    }
+}
+
+/// Where rows end depends on the delimiter too, as it tells which quotes hold a
+/// line end. So each one splits `head` itself.
+fn shape(head: &[u8], whole: bool, delim: &Delim, quote_aware: bool) -> Shape {
+    let index = index::build_record_starts(head, 0, quote_aware, delim, &AtomicU64::new(0), &AtomicBool::new(false));
+    let starts = index.map_or(Vec::new(), |i| i.starts);
+    let ends = starts.iter().skip(1).map(|&s| s as usize).chain(whole.then_some(head.len()));
+    let mut counts: Vec<usize> = starts
+        .iter()
+        .zip(ends)
+        .take(300)
+        .map(|(&s, e)| trim_eol(&head[s as usize..e]))
+        .filter(|row| !row.is_empty())
+        .take(200)
+        .map(|row| spans(row, delim, quote_aware).count())
+        .collect();
+    let (first, rows) = (counts.first().copied().unwrap_or(1), counts.len());
+    counts.sort_unstable();
+    let (cols, hits) =
+        counts.chunk_by(|a, b| a == b).map(|run| (run[0], run.len())).max_by_key(|&(_, n)| n).unwrap_or((1, 0));
+    Shape { first, cols, hits, rows }
+}
+
+/// `head` is the start of the file, or all of it if `whole`.
+pub fn check(head: &[u8], whole: bool, current: &Delim, quote_aware: bool, enc: &'static Encoding) -> Verdict {
+    let now = shape(head, whole, current, quote_aware);
+    if now.rows < 2 {
         return Verdict::Fits;
     }
-    // One odd row is allowed even in a short file: often a title line.
-    let even = |hits: usize| hits >= 2 && rows.len() - hits <= (rows.len() / 10).max(1);
-    let (cols, hits) = shape(rows, current, quote_aware);
-    let good = cols > 1 && even(hits);
+    let (cols, good) = (now.cols, now.is_even());
     let best = KNOWN
         .iter()
         .filter_map(|d| {
@@ -41,11 +73,11 @@ pub fn check(rows: &[&[u8]], current: &Delim, quote_aware: bool, enc: &'static E
                 return None;
             }
             let delim = Delim::new(&bytes, enc == EUC_KR);
-            let (c, h) = shape(rows, &delim, quote_aware);
+            let s = shape(head, whole, &delim, quote_aware);
             // Lists inside one column can split evenly too, but the header
             // then does not. Only a file that reads badly may have a title.
-            let header = !good || spans(rows[0], &delim, quote_aware).count() == c;
-            (c > 1 && even(h) && header).then_some((c, *d))
+            let header = !good || s.first == s.cols;
+            (s.is_even() && header).then_some((s.cols, *d))
         })
         .max_by_key(|&(c, _)| c);
     match best {
@@ -53,7 +85,7 @@ pub fn check(rows: &[&[u8]], current: &Delim, quote_aware: bool, enc: &'static E
         Some((c, d)) if !good || c >= cols * 2 => Verdict::Suggest(d.to_string(), c),
         _ if good => Verdict::Fits,
         _ if cols > 1 => {
-            if hits * 10 < rows.len() * 7 {
+            if now.hits * 10 < now.rows * 7 {
                 Verdict::Unclear
             } else {
                 Verdict::Fits
@@ -61,10 +93,7 @@ pub fn check(rows: &[&[u8]], current: &Delim, quote_aware: bool, enc: &'static E
         }
         // A single column is normal for a plain list of values.
         _ => {
-            let hidden = UNUSUAL.iter().any(|&b| {
-                let (c, h) = shape(rows, &Delim::new(&[b], false), quote_aware);
-                c > 1 && even(h)
-            });
+            let hidden = UNUSUAL.iter().any(|&b| shape(head, whole, &Delim::new(&[b], false), quote_aware).is_even());
             if hidden { Verdict::Unclear } else { Verdict::Fits }
         }
     }
@@ -76,8 +105,7 @@ mod tests {
     use encoding_rs::UTF_8;
 
     fn verdict(text: &str, current: &str) -> Verdict {
-        let rows: Vec<&[u8]> = text.lines().map(str::as_bytes).collect();
-        check(&rows, &Delim::new(current.as_bytes(), false), true, UTF_8)
+        check(text.as_bytes(), true, &Delim::new(current.as_bytes(), false), true, UTF_8)
     }
 
     #[test]
@@ -85,6 +113,13 @@ mod tests {
         assert_eq!(verdict("id\tname\tcity\n1\tkim\tSeoul, KR\n2\tlee\tBusan\n", ","), Verdict::Suggest("\t".into(), 3));
         // A title line with commas fools detection on the first line.
         assert_eq!(verdict("report, 2026, draft\nid\tname\n1\tkim\n", ","), Verdict::Suggest("\t".into(), 2));
+    }
+
+    #[test]
+    fn cells_of_several_lines_do_not_hide_the_delimiter() {
+        let t = "report, 2026, draft\nid\tname\tmemo\n1\tkim\t\"a\nb\nc\"\n2\tlee\t\"d\ne\nf\"\n3\tpark\t\"g\nh\ni\"\n";
+        assert_eq!(verdict(t, ","), Verdict::Suggest("\t".into(), 3));
+        assert_eq!(verdict(t, "\t"), Verdict::Fits);
     }
 
     #[test]

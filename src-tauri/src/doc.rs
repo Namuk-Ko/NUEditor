@@ -80,21 +80,34 @@ pub(crate) fn entry_bytes(rec: &[u8]) -> usize {
     rec.len() + 64
 }
 
+fn new_delimiter(enc: &'static Encoding, text: &str) -> Result<parse::Delim, String> {
+    let (bytes, _, unmappable) = enc.encode(text);
+    if text.is_empty() || text.contains(['"', '\n', '\r']) {
+        return Err("unsupported delimiter".into());
+    }
+    if unmappable {
+        return Err(format!("the delimiter does not exist in {}", enc.name()));
+    }
+    Ok(parse::Delim::new(&bytes, enc == encoding_rs::EUC_KR))
+}
+
 pub struct Document {
     base: Arc<Base>,
     edits: Arc<Edits>,
     delim: parse::Delim,
     pub quote_aware: bool,
     pub enc: &'static Encoding,
-    /// Quote-aware indexing looks wrong: the file ends inside a quote or a
+    /// Quote-aware indexing looks wrong: a quote seems to have merged rows or a
     /// record is longer than `MAX_RECORD_BYTES`.
     pub suspect_quotes: bool,
 }
 
 impl Document {
-    pub fn open(
+    /// Reads the file with `delimiter`, or with the one its first line has.
+    pub fn open_with(
         path: &str,
         quote_aware: bool,
+        delimiter: Option<&str>,
         progress: &AtomicU64,
         cancel: &AtomicBool,
     ) -> Result<Self, String> {
@@ -111,7 +124,15 @@ impl Document {
         };
         let data: &[u8] = mmap.as_deref().unwrap_or(&[]);
         let (enc, bom) = text::detect(data)?;
-        let index = index::build_record_starts(data, bom, quote_aware, progress, cancel)
+        let delim = match delimiter {
+            Some(text) => new_delimiter(enc, text)?,
+            None => {
+                let head = &data[bom..data.len().min(bom + 64 * 1024)];
+                let first = head.split(|&b| b == b'\n').next().unwrap_or(head);
+                parse::Delim::new(&[parse::detect_delimiter(first)], enc == encoding_rs::EUC_KR)
+            }
+        };
+        let index = index::build_record_starts(data, bom, quote_aware, &delim, progress, cancel)
             .ok_or("cancelled")?;
         let starts = index.starts;
         let max_gap = starts
@@ -122,16 +143,6 @@ impl Document {
             .unwrap_or(0);
         let suspect_quotes =
             quote_aware && (index.unbalanced_quotes || max_gap > MAX_RECORD_BYTES as u64);
-        let delim = starts
-            .first()
-            .map(|&s| {
-                let end = data.len().min(s as usize + 64 * 1024);
-                let head = &data[s as usize..end];
-                let first = head.split(|&b| b == b'\n').next().unwrap_or(head);
-                parse::detect_delimiter(first)
-            })
-            .unwrap_or(b',');
-        let delim = parse::Delim::new(&[delim], enc == encoding_rs::EUC_KR);
         let base = Arc::new(Base { mmap, starts });
         Ok(Self { base, edits: Arc::default(), delim, quote_aware, enc, suspect_quotes })
     }
@@ -156,17 +167,14 @@ impl Document {
         self.edits.rows.contains_key(&i)
     }
 
-    /// Replaces the detected delimiter. Rows do not depend on it, so the index
-    /// stays valid.
+    pub fn open(path: &str, quote_aware: bool, progress: &AtomicU64, cancel: &AtomicBool) -> Result<Self, String> {
+        Self::open_with(path, quote_aware, None, progress, cancel)
+    }
+
+    /// Only for files without stray quotes, whose rows do not depend on it.
+    #[cfg(test)]
     pub fn set_delimiter(&mut self, text: &str) -> Result<(), String> {
-        let (bytes, _, unmappable) = self.enc.encode(text);
-        if text.is_empty() || text.contains(['"', '\n', '\r']) {
-            return Err("unsupported delimiter".into());
-        }
-        if unmappable {
-            return Err(format!("the delimiter does not exist in {}", self.enc.name()));
-        }
-        self.delim = parse::Delim::new(&bytes, self.enc == encoding_rs::EUC_KR);
+        self.delim = new_delimiter(self.enc, text)?;
         Ok(())
     }
 
@@ -176,20 +184,10 @@ impl Document {
 
     /// Whether the delimiter in use fits the first rows of the file.
     pub fn check_delimiter(&self) -> Verdict {
-        let mut budget = 1 << 20;
-        let mut rows = Vec::new();
-        for i in 0..self.row_count().min(300) {
-            let rec = self.raw(self.id_at(i)).0;
-            let rec = &rec[..rec.len().min(MAX_RECORD_BYTES)];
-            if rec.len() > budget || rows.len() == 200 {
-                break;
-            }
-            budget -= rec.len();
-            if !rec.is_empty() {
-                rows.push(rec);
-            }
-        }
-        delimiter::check(&rows, &self.delim, self.quote_aware, self.enc)
+        let data = self.data();
+        let first = self.starts().first().map_or(data.len(), |&s| s as usize);
+        let end = data.len().min(first + (1 << 20));
+        delimiter::check(&data[first..end], end == data.len(), &self.delim, self.quote_aware, self.enc)
     }
 
     pub(crate) fn data(&self) -> &[u8] {
@@ -664,9 +662,16 @@ mod tests {
 
     #[test]
     fn stray_quote_marks_document_suspect() {
-        let (doc, path) = doc_from(b"id,size\n1,5\" screen\n2,x\n");
+        let (doc, path) = doc_from(b"id,size\n1,\"open\n2,x\n");
         assert!(doc.suspect_quotes);
         drop(doc);
+        // One in the middle of a cell is text and merges nothing.
+        std::fs::write(&path, b"id|size\n1|5\" screen\n2|6\", \"x\"\n").unwrap();
+        for delimiter in [None, Some("|")] {
+            let doc = Document::open_with(path.to_str().unwrap(), true, delimiter, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+            assert!(!doc.suspect_quotes);
+            assert_eq!(doc.rows(1, 2, 100), vec![vec!["1", "5\" screen"], vec!["2", "6\", \"x\""]]);
+        }
         std::fs::remove_file(path).unwrap();
     }
 

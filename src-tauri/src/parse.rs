@@ -37,6 +37,27 @@ impl Delim {
         self.by_char || self.bytes.len() > 1
     }
 
+    /// Whether `before`, the text of the file up to some place outside quotes,
+    /// ends with a delimiter that `find` would stop at. The last bytes alone do
+    /// not tell: `|||` with the delimiter `||` ends one byte after it.
+    pub fn ends(&self, before: &[u8]) -> bool {
+        if !before.ends_with(&self.bytes) {
+            return false;
+        }
+        if self.bytes.len() == 1 && !self.by_char {
+            return true;
+        }
+        // Neither can be part of a delimiter, so matches start anew after them.
+        let mut at = memchr::memrchr2(b'\n', b'"', before).map_or(0, |p| p + 1);
+        while at < before.len() {
+            match self.find(&before[at..]) {
+                Some(p) => at += p + self.bytes.len(),
+                None => return false,
+            }
+        }
+        true
+    }
+
     /// First delimiter in `hay`, which must start on a character.
     fn find(&self, hay: &[u8]) -> Option<usize> {
         let first = self.bytes[0];
@@ -122,6 +143,19 @@ fn cell_end(rec: &[u8], start: usize, delim: &Delim, quote_aware: bool) -> usize
         }
     }
     delim.find(&rec[i..]).map_or(rec.len(), |p| i + p)
+}
+
+/// Whether a raw cell does not go on past its end because of an open quote.
+pub fn is_closed(raw: &[u8]) -> bool {
+    let Some(mut rest) = raw.strip_prefix(b"\"") else { return true };
+    while let Some(p) = memchr::memchr(b'"', rest) {
+        rest = &rest[p + 1..];
+        match rest.strip_prefix(b"\"") {
+            Some(after) => rest = after,
+            None => return true,
+        }
+    }
+    false
 }
 
 /// Value of a raw cell: surrounding quotes removed and `""` unescaped. Text
