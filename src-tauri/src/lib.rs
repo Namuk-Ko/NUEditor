@@ -292,11 +292,7 @@ fn open_file(
     std::thread::spawn(move || {
         let job = &new.job;
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let mut doc = Document::open(&path, quote_aware, &job.progress, &job.cancel)?;
-            if let Some(d) = &delimiter {
-                doc.set_delimiter(d)?;
-            }
-            Ok(doc)
+            Document::open_with(&path, quote_aware, delimiter.as_deref(), &job.progress, &job.cancel)
         }))
         .unwrap_or_else(|_| Err("internal error while indexing".into()))
         .map(Arc::new);

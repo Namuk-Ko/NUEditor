@@ -299,11 +299,10 @@ impl<'a, R: Fn(usize) -> usize + Sync> Join<'a, R> {
         let quotes = memchr::memchr_iter(b'"', &rec).count();
         // A plain copy, unless its end would read differently with cells
         // after it, or its quotes were not read as such.
-        let quotes_fit = if doc.quote_aware { quotes.is_multiple_of(2) } else { quotes == 0 };
-        let copy = quotes_fit
+        let copy = (doc.quote_aware || quotes == 0)
             && !delim.can_clash()
             && !rec.ends_with(b"\r")
-            && (quotes == 0 || doc.cell_spans(&rec).last().is_none_or(|(s, e)| is_closed(&rec[s..e])));
+            && (quotes == 0 || doc.cell_spans(&rec).last().is_none_or(|(s, e)| parse::is_closed(&rec[s..e])));
         let (mut cells, mut joined) = (0, Vec::new());
         for (s, e) in doc.cell_spans(&rec) {
             if !copy {
@@ -342,19 +341,6 @@ impl<'a, R: Fn(usize) -> usize + Sync> Join<'a, R> {
         save::write_cell(&cell, quote_aware, self.left.delim(), out);
         clean
     }
-}
-
-/// Whether a raw cell does not go on past its end because of an open quote.
-fn is_closed(raw: &[u8]) -> bool {
-    let Some(mut rest) = raw.strip_prefix(b"\"") else { return true };
-    while let Some(p) = memchr::memchr(b'"', rest) {
-        rest = &rest[p + 1..];
-        match rest.strip_prefix(b"\"") {
-            Some(after) => rest = after,
-            None => return true,
-        }
-    }
-    false
 }
 
 /// The cells of the first row, and an empty name for each further cell that the
@@ -597,7 +583,7 @@ mod tests {
         let r = d.doc("r", b"k,w\n1,x\n", true);
         assert_eq!(d.join(&l, &r, &spec(&[(0, 0)], &[1])).1, "k,a,b,w\n1,\"5\"\" pipe\",open,x\n");
         for (raw, closed) in [("a", true), ("\"a\"", true), ("\"a", false), ("\"a\"\"", false), ("\"", false), ("\"\"b", true)] {
-            assert_eq!(is_closed(raw.as_bytes()), closed, "{raw}");
+            assert_eq!(parse::is_closed(raw.as_bytes()), closed, "{raw}");
         }
     }
 
@@ -709,13 +695,17 @@ mod tests {
         };
         let d = Dir::new();
         let pieces = ["a", "1", ",", ",", "\"", "\"", "\r", "|", "||", "\u{b6}", "가", " ", "\n", "\n1,"];
+        let open_with = |name: &str, quote_aware, delimiter: &str| {
+            let path = d.0.join(name);
+            Document::open_with(path.to_str().unwrap(), quote_aware, Some(delimiter), &AtomicU64::new(0), &AtomicBool::new(false)).unwrap()
+        };
         for round in 0..300 {
             let mut doc = |name: &str| {
                 let text: String = (0..next(40) + 1).map(|_| pieces[next(pieces.len())]).collect();
                 let enc = [UTF_8, EUC_KR][next(2)];
-                let mut doc = d.doc(name, &enc.encode(&format!("1,가\n{text}")).0, next(4) > 0);
-                doc.set_delimiter([",", ",", "||", "\u{b6}"][next(4)]).unwrap();
-                doc
+                let quote_aware = next(4) > 0;
+                drop(d.doc(name, &enc.encode(&format!("1,가\n{text}")).0, quote_aware));
+                open_with(name, quote_aware, [",", ",", "||", "\u{b6}"][next(4)])
             };
             let (l, r) = (doc("l"), doc("r"));
             let s = spec(&[(0, 0)], &[1, 0]);
@@ -733,8 +723,7 @@ mod tests {
                 row.extend([1, 0].map(|c| cells.get(c).cloned().unwrap_or_default()));
                 want.push(row);
             }
-            let mut back = Document::open(out.to_str().unwrap(), true, &AtomicU64::new(0), &no).unwrap();
-            back.set_delimiter(&l.delimiter()).unwrap();
+            let back = open_with("out", true, &l.delimiter());
             let got: Vec<_> = (0..back.row_count()).map(|i| back.full_cells(i)).collect();
             assert_eq!(got, want, "round {round}: {:?} {:?}", std::fs::read(d.0.join("l")), l.delimiter());
         }

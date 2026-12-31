@@ -124,6 +124,19 @@ fn cell_end(rec: &[u8], start: usize, delim: &Delim, quote_aware: bool) -> usize
     delim.find(&rec[i..]).map_or(rec.len(), |p| i + p)
 }
 
+/// Whether a raw cell does not go on past its end because of an open quote.
+pub fn is_closed(raw: &[u8]) -> bool {
+    let Some(mut rest) = raw.strip_prefix(b"\"") else { return true };
+    while let Some(p) = memchr::memchr(b'"', rest) {
+        rest = &rest[p + 1..];
+        match rest.strip_prefix(b"\"") {
+            Some(after) => rest = after,
+            None => return true,
+        }
+    }
+    false
+}
+
 /// Value of a raw cell: surrounding quotes removed and `""` unescaped. Text
 /// after the closing quote is kept as is. Borrows unless unescaping is needed.
 pub fn cell_value(raw: &[u8], quote_aware: bool) -> Cow<'_, [u8]> {

@@ -23,9 +23,21 @@ pub fn detect(data: &[u8]) -> Result<(&'static Encoding, usize), String> {
         Ok(_) => UTF_8,
         // error_len() == None means the sample just cut a valid char in half.
         Err(e) if e.error_len().is_none() => UTF_8,
+        Err(_) if mostly_utf8(sample) => UTF_8,
         Err(_) => EUC_KR,
     };
     Ok((enc, 0))
+}
+
+/// Whether this is UTF-8 with a few broken characters. Short CP949 text can
+/// look like that too, but then it reads as CP949 without errors.
+fn mostly_utf8(bytes: &[u8]) -> bool {
+    let (mut valid, mut broken) = (0, 0);
+    for chunk in bytes.utf8_chunks() {
+        valid += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        broken += usize::from(!chunk.invalid().is_empty());
+    }
+    valid > 2 * broken && EUC_KR.decode_without_bom_handling(bytes).1
 }
 
 pub fn decode(enc: &'static Encoding, bytes: &[u8]) -> String {
@@ -70,6 +82,24 @@ mod tests {
         let (enc, _) = detect(&bytes).unwrap();
         assert_eq!(enc, EUC_KR);
         assert_eq!(decode(enc, &bytes), "이름,나이");
+    }
+
+    #[test]
+    fn a_few_broken_characters_do_not_make_utf8_cp949() {
+        let mut bytes = "번호,이름\n1,가나다\n2,라마바\n".as_bytes().to_vec();
+        bytes.remove(20);
+        assert!(std::str::from_utf8(&bytes).is_err());
+        assert_eq!(detect(&bytes).unwrap().0, UTF_8);
+        // Every CP949 syllable, and symbols, some of which look like UTF-8.
+        let all: String = ('가'..='힣').chain("㎡①②③αβγ─│┌┐±×÷°′″℃".chars()).collect();
+        let short = all.chars().collect::<Vec<_>>();
+        for text in short.chunks(3) {
+            let bytes = encode(EUC_KR, &format!("a,{}\n", text.iter().collect::<String>()));
+            // A few of them are flawless UTF-8 as well.
+            if std::str::from_utf8(&bytes).is_err() {
+                assert_eq!(detect(&bytes).unwrap().0, EUC_KR, "{text:?}");
+            }
+        }
     }
 
     #[test]

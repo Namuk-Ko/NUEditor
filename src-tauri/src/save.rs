@@ -83,7 +83,11 @@ impl Converter<'_> {
         let mut joined = Vec::new();
         // A record with an unclosed quote is last in the file, but sorting can
         // move it up, where a plain copy would swallow the rows after it.
-        let unclosed = || self.doc.quote_aware && memchr::memchr_iter(b'"', rec).count() % 2 == 1;
+        let unclosed = || {
+            self.doc.quote_aware
+                && memchr::memchr_iter(b'"', rec).count() % 2 == 1
+                && self.doc.cell_spans(rec).last().is_some_and(|(s, e)| !parse::is_closed(&rec[s..e]))
+        };
         // A CR at the end of the last cell would become part of the line end.
         let row = if self.copy && !rec.ends_with(b"\r") && (last || !unclosed()) {
             rec
