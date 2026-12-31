@@ -504,7 +504,7 @@ const TEXT = {
     "filterPendingSave": "The conditions in the filter bar are not applied yet. This uses the rows shown now.",
     "filterNumbersOnly": "Comparing with a number only finds cells that are numbers. Please write dates as they are in the file (e.g. 2026-06-01).",
     "filterResult": "Filter result: {rows}",
-    "filteredRows": "Filter result: {rows} of {total}",
+    "filteredRows": "Filter result: {rows} / Total: {total}",
     "timed": "{what} ({secs} s)",
     "sortCancelled": "Sort cancelled",
     "filterCancelled": "Filter cancelled",

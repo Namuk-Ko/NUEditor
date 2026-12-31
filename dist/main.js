@@ -130,7 +130,7 @@ function metaText(t) {
   const total = rowsText(t.totalRows - offset(t));
   return tr("meta", {
     // Searching and sorting replace the message that told it.
-    rows: t.view && t.applied ? tr("filteredRows", { rows: rowsText(t.view.count), total }) : total,
+    rows: t.view?.filtered ? tr("filteredRows", { rows: rowsText(t.view.count), total }) : total,
     size: formatBytes(t.size),
     enc: t.enc === "EUC-KR" ? "CP949" : t.enc,
     delim: delimiterName(t.delimUsed),
@@ -446,11 +446,22 @@ function absorbColumns(t, rows, measure) {
       if (measure) widths[c] = Math.max(widths[c], Math.min(360, 24 + 8 * displayLength(row[c])));
     }
   }
-  // A name shares its cell with the sort button and the mark of a filter.
-  if (measure) rows[0]?.forEach((name, c) => { widths[c] = Math.max(widths[c], Math.min(360, 48 + 8 * displayLength(name))); });
+  if (measure) rows[0]?.forEach((name, c) => { widths[c] = Math.max(widths[c], Math.min(360, nameWidth(name))); });
   if (measure && rows.length > 0) t.header = rows[0];
   layout(t);
   if (t === state && (measure || widths.length !== before)) refreshColumnSelect();
+}
+
+// A name is bold and shares its cell with the sort button and the mark of a
+// filter.
+const nameRuler = document.createElement("canvas").getContext("2d");
+function nameWidth(name) {
+  if (!nameRuler.ready) {
+    const { fontSize, fontFamily } = getComputedStyle(viewport);
+    nameRuler.font = `600 ${fontSize} ${fontFamily}`;
+    nameRuler.ready = true;
+  }
+  return 50 + Math.ceil(nameRuler.measureText(name.slice(0, 60)).width);
 }
 
 function displayLength(s) {
@@ -677,7 +688,7 @@ async function applyView(what, prevSort = state.sort, t = state, message = "") {
       header: t.headerOn,
     });
     if (stale()) return;
-    t.view = { count: info.count, marks: f ? filterMarks(f) : [], undo: t.edits.undo };
+    t.view = { count: info.count, filtered: f !== null, marks: f ? filterMarks(f) : [], undo: t.edits.undo };
     shownSort = t.sort;
     resetCache(t);
     clearSelection(t);
