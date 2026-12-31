@@ -66,7 +66,7 @@
     <button id="btn-add" class="icon-btn" data-t-title="addCondition.tip" data-t-aria-label="addCondition"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" /></svg></button>
     <button id="btn-apply" data-t="apply" data-t-title="apply.tip"></button>
     <button id="btn-clear" data-t="clear" data-t-title="clear.tip"></button>
-    <span class="hint" data-t="filter.hint"></span>
+    <span id="f-hint" class="hint"></span>
   </div>
   <div id="notice" class="notice" role="alert" hidden>
     <span id="notice-text"></span>
@@ -114,6 +114,7 @@
     <label class="check" id="save-view-row">
       <input type="checkbox" id="save-view" /> <span data-t="saveView"></span> (<span id="save-view-count"></span>)
     </label>
+    <p id="save-pending" class="save-hint warn" data-t="filterPendingSave"></p>
     <p id="save-cols" class="save-hint" data-t="saveCols"></p>
     <p id="save-replace" class="save-hint" hidden></p>
     <p id="save-note" class="save-note" role="status"></p>
@@ -140,6 +141,7 @@
     <label class="check" id="r-view-row">
       <input type="checkbox" id="r-view" /> <span data-t="replaceView"></span> (<span id="r-view-count"></span>)
     </label>
+    <p id="r-pending" class="save-hint warn" data-t="filterPendingSave"></p>
     <p id="r-note" class="save-note" role="status"></p>
     <div class="save-buttons">
       <button id="r-cancel" data-t="cancel"></button>
@@ -175,6 +177,7 @@
         <input type="checkbox" id="j-view" /> <span data-t="joinView"></span> (<span id="j-view-count"></span>)
       </label>
     </div>
+    <p id="j-pending" class="save-hint warn" data-t="filterPendingSave"></p>
     <p id="j-cols" class="save-hint" data-t="saveCols"></p>
     <p id="j-note" class="save-note" role="status"></p>
     <div class="save-buttons">

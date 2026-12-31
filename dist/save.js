@@ -30,6 +30,7 @@ async function openSaveDialog(replace = null) {
   $("save-view-row").hidden = t.view === null;
   // Replacing while saving covers the rows that were counted.
   $("save-view").checked = replacing ? replacing.view : t.view !== null;
+  $("save-pending").hidden = !isPending(t);
   $("save-replace").hidden = !replacing;
   if (replacing) {
     const short = (s) => (s.length > 40 ? `${s.slice(0, 40)}...` : s);

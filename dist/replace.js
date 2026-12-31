@@ -29,6 +29,7 @@ async function openReplaceDialog() {
   $("r-col").replaceChildren(...options);
   $("r-col").value = col;
   if ($("r-col").value !== col) $("r-col").value = "";
+  $("r-pending").hidden = !isPending(t);
   $("r-view-row").hidden = t.view === null;
   $("r-view").checked = t.view !== null;
   if (t.view) $("r-view-count").textContent = rowsText(t.view.count);
@@ -147,12 +148,19 @@ async function undoReplace() {
     if (!current()) return;
     const columns = r.shape === "columns" ? undoColumns(t) : 0;
     takeEdit(t, r);
+    // Applied after the change that is gone now, so other rows may belong in it.
+    const outdated = t.view && t.edits.undo < t.view.undo;
     const row = r.row && rowNumber(r.row.id, t);
-    if (r.row) { showRow(t, r.row, row > 0 ? tr("undoneRow", { row }) : tr("undone", { what: rowsText(1) })); return; }
+    if (r.row) {
+      const text = row > 0 ? tr("undoneRow", { row }) : tr("undone", { what: rowsText(1) });
+      showRow(t, r.row, text);
+      if (outdated) applyView("refresh", t.sort, t, text);
+      return;
+    }
     const message = tr("undone", { what: columns ? tr("columns", { n: columns }) : rowsText(r.rows) });
     afterEdit(t, message);
     // The rows that came back have no place in the result shown.
-    if (r.shape === "rows" && t.view) applyView("refresh", t.sort, t, message);
+    if (t.view && (r.shape === "rows" || outdated)) applyView("refresh", t.sort, t, message);
   });
 }
 
