@@ -40,7 +40,7 @@ function selectColumn(c) {
 // Widens the selection to its columns or rows as a whole.
 function selectWhole(kind) {
   const sel = selection();
-  if (!sel || sel.kind === kind) return;
+  if (!sel || sel.kind === kind || sel.to < sel.from) return;
   if (kind === "cols") {
     selectColumn(sel.cols[0]);
     if (sel.cols.length > 1) extend(-1, sel.cols.at(-1));

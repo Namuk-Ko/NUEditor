@@ -49,7 +49,8 @@ function hideMenu() {
 const menuItems = () => [...menu.querySelectorAll(".item:not(:disabled)")];
 
 menu.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.key === "Escape") return; // the window handles these
+  if (e.key === "Control" || e.key === "Meta" || e.key === "Escape") return; // the window handles these
+  if (e.ctrlKey || e.metaKey) { hideMenu(); return; } // a shortcut is for the grid
   e.stopPropagation();
   const items = menuItems();
   const at = items.indexOf(document.activeElement);
@@ -72,7 +73,8 @@ function openMenu() {
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (!onGrid() || !selection()) return;
     const row = sel.kind === "cols" ? "#head > .hcell" : `.row[data-row="${state.selected}"] .cell`;
-    const el = viewport.querySelector(c >= 0 ? `${row}[data-col="${c}"]` : `${row}.gutter`);
+    // A row that is still loading has only its number.
+    const el = (c >= 0 && viewport.querySelector(`${row}[data-col="${c}"]`)) || viewport.querySelector(`${row}.gutter`);
     if (!el) return;
     const { left, bottom } = el.getBoundingClientRect();
     if (sel.kind === "cols") headerMenu(c, left + 8, bottom, true);
