@@ -366,7 +366,7 @@ function gripColumn(e) {
 head.addEventListener("dblclick", (e) => {
   const c = gripColumn(e);
   if (c < 0) return;
-  let w = 8 * displayLength(columnLabel(c)) + 48;
+  let w = nameWidth(columnLabel(c));
   for (const block of state.cache.values()) {
     for (const row of block.rows) if (row[c] !== undefined) w = Math.max(w, 24 + 8 * displayLength(row[c]));
   }

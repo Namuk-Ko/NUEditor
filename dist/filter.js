@@ -95,7 +95,7 @@ function paintCase(row, f) {
 function refreshColumnSelect() {
   conditionRows().forEach((row, i) => {
     const frag = document.createDocumentFragment();
-    frag.append(new Option(tr("allColumns"), ""));
+    frag.append(new Option(tr("anyCell"), ""));
     for (let c = 0; c < state.widths.length; c++) frag.append(new Option(columnLabel(c), String(c)));
     const sel = row.querySelector(".f-col");
     sel.replaceChildren(frag);
@@ -120,8 +120,8 @@ function readCondition(row) {
   paintPending();
 }
 
-// Takes the conditions as shown. A column the file no longer has shows as the
-// whole row, and must be applied as that.
+// Takes the conditions as shown. A column the file no longer has shows as
+// any cell, and must be applied as that.
 const readConditions = () => conditionRows().forEach(readCondition);
 
 // Whether a header click may choose the column of the condition last used. Of

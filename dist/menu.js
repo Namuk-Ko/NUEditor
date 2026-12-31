@@ -96,6 +96,16 @@ function setSort(c, desc) {
   applyView("sort", prev);
 }
 
+// Freezing leaves no message, so that of an earlier failure goes.
+let freezeError = null;
+function freezeFailed(text) {
+  freezeError = text;
+  setMessage(text, true);
+}
+function clearFreezeError() {
+  if (freezeError !== null && state.msg === freezeError) setMessage("");
+}
+
 // Frozen columns must leave room to scroll the rest.
 function setFrozenThrough(c) {
   const prev = state.frozenThrough;
@@ -104,9 +114,10 @@ function setFrozenThrough(c) {
   if (state.lay.frozenW > (viewport.clientWidth - state.gutterW) * 0.7) {
     state.frozenThrough = prev;
     layout();
-    setMessage(tr("freezeTooWide"), true);
+    freezeFailed(tr("freezeTooWide"));
     return false;
   }
+  clearFreezeError();
   render();
   return true;
 }
@@ -123,11 +134,12 @@ function maxFrozenRows() {
 
 function freezeRows(count) {
   if (count > maxFrozenRows()) {
-    setMessage(tr("freezeRowsMax", { n: maxFrozenRows() }), true);
+    freezeFailed(tr("freezeRowsMax", { n: maxFrozenRows() }));
     return false;
   }
   state.frozenRows = count;
   viewport.scrollTop = 0;
+  clearFreezeError();
   render();
   return true;
 }
@@ -148,6 +160,7 @@ function unfreezeAll() {
   state.frozenRows = 0;
   state.frozenThrough = -1;
   layout();
+  clearFreezeError();
   render();
 }
 
