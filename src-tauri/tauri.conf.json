@@ -27,7 +27,8 @@
     "targets": "all",
     "resources": {
       "../LICENSE": "LICENSE.txt",
-      "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+      "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+      "../docs/agent-guide.md": "agent-guide.md"
     },
     "windows": {
       "nsis": {

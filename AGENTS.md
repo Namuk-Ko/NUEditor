@@ -1,6 +1,6 @@
 # NUEditor 작업 가이드
 
-이 저장소에서 작업하는 Agent와 개발자가 먼저 읽는 문서입니다.
+이 저장소에서 작업하는 Agent와 개발자가 먼저 읽는 문서입니다. 앱을 **사용**하는 Agent는 `docs/agent-guide.md`를 읽습니다.
 
 ## 1. 목적
 
@@ -111,6 +111,7 @@ cargo run --release --example bench -- big.csv --view         # 시간 재기
 | 어느 버전에 넣을지 | [Milestones](https://github.com/Namuk-Ko/NUEditor/milestones) (이슈 하나는 마일스톤 하나에만) |
 | 기능과 화면이 지켜야 할 규칙 | `docs/design-rules.md` |
 | 사용자에게 알린 기능, 속도, 아직 없는 기능 | `README.md`, `README.ko.md` |
+| 앱을 쓰는 AI 에이전트에게 알린 조작법 | `docs/agent-guide.md` (앱에도 들어감) |
 | 바꾼 이유와 검증 결과 | 머지된 PR 본문 |
 | 공개한 버전과 파일 | [Releases](https://github.com/Namuk-Ko/NUEditor/releases) |
 
@@ -121,7 +122,7 @@ cargo run --release --example bench -- big.csv --view         # 시간 재기
 1. 맡은 이슈와 `docs/design-rules.md`를 읽습니다.
 2. `main`에서 새 브랜치를 만듭니다. PR 하나에는 한 가지 변경만 담습니다.
 3. 구현하고 위의 "확인"을 합니다.
-4. 사용자에게 보이는 기능이 바뀌면 두 README를 함께 고칩니다. "아직 없는 기능" 목록도 확인합니다.
+4. 사용자에게 보이는 기능이 바뀌면 두 README를 함께 고칩니다. "아직 없는 기능" 목록도 확인합니다. 단축키, 메뉴 이름, 파일 여는 방법, 상태 표시줄 문구가 바뀌면 `docs/agent-guide.md`도 고칩니다.
 5. PR 본문에 `Closes #이슈번호`와 실제로 확인한 결과를 적습니다.
 6. 작업 중에 정한 것, 미룬 것, 새로 찾은 문제는 해당 이슈에 댓글로 남기거나 새 이슈로 만듭니다.
 
@@ -136,7 +137,7 @@ PR을 머지할 때마다 릴리스하지 않습니다. 마일스톤에 넣은 �
 1. 버전을 `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`에서 함께 올리고, `package-lock.json`과 `Cargo.lock`도 맞춥니다. README에 적힌 버전도 고칩니다.
 2. 의존성이 바뀌었으면 `src-tauri` 폴더에서 `node notices.mjs`로 `THIRD-PARTY-NOTICES.txt`(라이브러리 라이선스 고지)를 다시 만들어 커밋합니다. `cargo install cargo-about --features cli`가 필요합니다. 설치 파일과 dmg에는 빌드할 때 자동으로 들어갑니다.
 3. Windows에서 `npx tauri build`로 `NUEditor_x.y.z_x64-setup.exe`를 만듭니다.
-4. 포터블 zip은 자동으로 만들어지지 않습니다. 같은 빌드의 `nueditor.exe`를 `NUEditor.exe`로 바꿔 `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt`와 함께 `NUEditor/` 폴더에 넣고 `NUEditor_x.y.z_x64-portable.zip`으로 묶습니다. Windows PowerShell의 `Compress-Archive`는 경로를 역슬래시로 저장해 다른 압축 해제 도구에서 깨질 수 있으니, Python `zipfile`처럼 `/`로 저장하는 도구를 씁니다.
+4. 포터블 zip은 자동으로 만들어지지 않습니다. 같은 빌드의 `nueditor.exe`를 `NUEditor.exe`로 바꿔 `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt`, `agent-guide.md`와 함께 `NUEditor/` 폴더에 넣고 `NUEditor_x.y.z_x64-portable.zip`으로 묶습니다. Windows PowerShell의 `Compress-Archive`는 경로를 역슬래시로 저장해 다른 압축 해제 도구에서 깨질 수 있으니, Python `zipfile`처럼 `/`로 저장하는 도구를 씁니다.
 5. `Mac build`를 실행해 `NUEditor-mac`에서 dmg를 받습니다.
 6. 세 파일을 같은 커밋에서 만들었는지 확인하고 직접 실행해 봅니다.
 7. 릴리스에 올린 뒤 다시 받아 해시가 같은지 확인합니다.

@@ -111,6 +111,10 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+W | Close the tab |
 | Esc | Cancel a running filter, sort, count, clearing or pasting. From the search or filter box, go back to the grid |
 
+## For AI agents
+
+If an AI agent will open files here or work in the window for you, have it read [docs/agent-guide.md](docs/agent-guide.md). The same file comes with the app.
+
 ## Speed
 
 | Task | 40 million rows × 6 columns (2.7 GB) | 2 million rows × 40 columns (2.4 GB) |
