@@ -7,7 +7,7 @@ const replaceDialog = $("replace-dialog");
 let rTarget = null;  // the tab the dialog was opened for
 let rCounted = null; // { spec, view, header, info } once counted
 let rBusy = false;
-let undoing = false; // one undo at a time, as each takes the step before
+let undoing = null; // the tab whose document is being changed, one change at a time
 
 const rNote = (text, isError = false) => {
   $("r-note").textContent = text;

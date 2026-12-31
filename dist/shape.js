@@ -8,7 +8,7 @@ async function changeDocument(t, run) {
   // A cell that was just opened again would be written by its old number.
   if (t.id === null || undoing || rBusy || editing) return;
   if (t.applying) { setMessage(tr("editWhileApplying"), true, t); return; }
-  undoing = true;
+  undoing = t;
   hideMenu();
   // Rows still loading would come with other columns than the page has.
   t.cacheGen = next();
@@ -20,7 +20,8 @@ async function changeDocument(t, run) {
     } catch (e) {
       if (gen === t.gen) setMessage(errorText(e), true, t);
     } finally {
-      undoing = false;
+      undoing = null;
+      if (state.selected >= 0 && !state.selRow && !editing) paintCell();
       scheduleRender(); // reads the rows that were held back
     }
     return true;

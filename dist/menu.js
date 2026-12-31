@@ -42,13 +42,14 @@ function hideMenu() {
 }
 
 window.addEventListener("mousedown", (e) => { if (!menu.hidden && !menu.contains(e.target)) hideMenu(); });
+menu.addEventListener("mousedown", (e) => e.preventDefault()); // the grid keeps the keyboard
 window.addEventListener("blur", hideMenu);
 viewport.addEventListener("scroll", hideMenu, { passive: true });
 
 // ---------- actions ----------
 
 function setSort(c, desc) {
-  if (state.totalRows === 0 || state.applying || undoing) return;
+  if (state.totalRows === 0 || state.applying || undoing === state) return;
   const prev = state.sort;
   state.sort = c === null ? null : { col: c, desc };
   applyView("sort", prev);
@@ -267,7 +268,7 @@ async function fullRow(d) {
 // Copies what `make` returns and says `done`. A later copy, or other rows in
 // the grid, make it out of date.
 let copyGen = 0;
-let copiedCell = null; // the text of a cell copied alone; pasting it does not split it
+let copied = null; // what was copied last: { text, one }, `one` for a cell alone
 async function copyFrom(t, make, done) {
   const gen = (copyGen = next());
   const { cacheGen } = t;
@@ -303,7 +304,7 @@ async function copySelection({ wholeRows = false, names = false } = {}) {
   if (sel.kind === "cells" && count === 1 && cols.length === 1 && !names) {
     copyFrom(t, async () => {
       const text = (await fullRow(sel.from))[cols[0]] ?? "";
-      copiedCell = sameBreaks(text);
+      copied = { text, one: true };
       return text;
     }, tr("cellCopied"));
     return;
@@ -315,5 +316,10 @@ async function copySelection({ wholeRows = false, names = false } = {}) {
     rest: wholeRows || isWholeRows(sel) ? t.widths.length : null,
   };
   const size = { rows: rowsText(count), columns: tr("columns", { n: cols.length }) };
-  copyFrom(t, async () => head + (await invoke("copy_cells", request)), tr("rangeCopied", size));
+  copyFrom(t, async () => {
+    const text = head + (await invoke("copy_cells", request));
+    // A line break at the end stands for no row, so an empty last one needs two.
+    copied = { text: text.endsWith("\n") ? `${text}\n` : text, one: false };
+    return copied.text;
+  }, tr("rangeCopied", size));
 }

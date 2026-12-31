@@ -5,20 +5,36 @@
 // Uses state, invoke and helpers from the other files.
 
 const cellInput = $("cell-text");
-// The cell being edited: { t, gen, view, d, selRow, col, full, typed, over, moves }.
-// `full` is the text it started from, null until it arrives. `over` means that
-// the text was typed over the old one, which is not read then, and `moves` that
-// the arrow keys go to the next cell.
+// The cell being edited: { t, gen, view, d, selRow, col, shown, full, typed, over,
+// moves, refused }. `shown` is what the box had, which can be cut, and `full` the
+// text it started from, null until it arrives. `over` means that the text was
+// typed over the old one, which is not read then, and `moves` that the arrow keys
+// go to the next cell. `refused` is set once the text could not be written.
 let editing = null;
+// Texts to go back to after the refused one on screen, as { e, text }.
+let refused = [];
+let sending = 0; // cells on their way to the document
 // Resolves once the last change is in the document: true, or false if it was
 // refused, in which case the text is back in the box.
 let cellSaved = Promise.resolve(true);
 
 // Confirms what is being typed. False if it cannot be written; whatever was
 // about to happen should not go on then.
-function confirmCell() {
+async function confirmCell() {
   endCell(true);
-  return cellSaved;
+  for (let last = null; last !== cellSaved; ) {
+    last = cellSaved;
+    if (!(await last)) return false;
+  }
+  return true;
+}
+
+// Tells the backend whether closing the app would lose something typed.
+let toldTyping = false;
+function tellTyping() {
+  const on = sending > 0 || refused.length > 0 || editing?.typed === true;
+  if (on !== toldTyping) invoke("set_typing", { on });
+  toldTyping = on;
 }
 
 // Shows the selected cell, or the selected column. Moving to another cell
@@ -58,9 +74,13 @@ function focusGrid() {
 // The start of editing the selected cell, or null if that is not possible now.
 function newEdit(over) {
   const t = state;
-  if (undoing || t.id === null || !t.selRow || t.activeCol < 0) return null;
+  // Clearing and pasting keep the rows where they are, so typing can go on.
+  if ((undoing === t && !(over && filling === t)) || t.id === null || !t.selRow || t.activeCol < 0) return null;
   if (t.applying) { setMessage(tr("editWhileApplying"), true); return null; }
-  return { t, gen: t.gen, view: t.view, d: t.selected, selRow: t.selRow, col: t.activeCol, full: null, typed: false, over, moves: over };
+  return {
+    t, gen: t.gen, view: t.view, d: t.selected, selRow: t.selRow, col: t.activeCol, shown: cellInput.value,
+    full: null, typed: false, over, moves: over, refused: false,
+  };
 }
 
 // A key typed on the selected cell: what comes takes the place of its value.
@@ -132,13 +152,22 @@ function endCell(keep) {
     focusGrid();
   }
   scheduleRender(); // the cell showed what was typed
-  if (keep && (e.over ? e.typed : e.full !== null && text !== sameBreaks(e.full))) {
+  if (keep && (e.over ? e.refused || (e.typed && text !== e.shown) : e.full !== null && text !== sameBreaks(e.full))) {
     cellSaved = saveCell(e, text, cellSaved);
     return;
   }
-  if (e.full !== null) cellSaved = Promise.resolve(true);
-  if (e.typed) invoke("set_typing", { on: false });
   if (e.t === state) paintCell();
+  if (e.refused) cellSaved = Promise.resolve(!nextRefused());
+  tellTyping();
+}
+
+// Goes on to the next text that could not be written. False if there is none.
+function nextRefused() {
+  refused = refused.filter(({ e }) => e.gen === e.t.gen && !e.t.closed);
+  if (refused.length === 0) return false;
+  const { e, text } = refused.shift();
+  resumeCell(e, text);
+  return true;
 }
 
 async function saveCell(e, text, before) {
@@ -146,6 +175,8 @@ async function saveCell(e, text, before) {
   const row = e.selRow.id;
   const was = e.over ? e.selRow.cells[col] ?? "" : e.full;
   let r, error;
+  sending++;
+  tellTyping();
   await before; // the order of the steps to undo
   try {
     r = await invoke("set_cell", { tab: t.id, row, col, old: e.full, text: restoreBreaks(was, text) });
@@ -153,36 +184,46 @@ async function saveCell(e, text, before) {
     error = err;
   }
   await mouseReleased;
+  sending--;
   if (e.gen !== t.gen || t.closed) {
-    invoke("set_typing", { on: false });
+    tellTyping();
     return true;
   }
   if (!r) {
-    resumeCell(e, text);
-    setMessage(errorText(error), true, t);
+    e.error = errorText(error);
+    if (editing?.refused) refused.push({ e, text }); // one at a time
+    else resumeCell(e, text);
     return false;
   }
   takeEdit(t, r);
-  if (e.typed) invoke("set_typing", { on: false });
   showRow(t, r.row, r.rows ? tr("cellChanged", { row: rowNumber(row, t) }) : "");
-  return true;
+  const open = editing?.refused || nextRefused();
+  tellTyping();
+  return !open;
 }
 
 // Goes back to a text that could not be written, for the user to change it.
 function resumeCell(e, text) {
-  editing = null; // at most an edit waiting for this one
+  // What is being typed by now comes back after this one.
+  if (editing?.typed) refused.push({ e: editing, text: cellInput.value });
+  editing = null;
+  cellInput.blur(); // ends Korean composition
+  cellInput.style.height = "";
   if (e.t !== state) activate(e.t);
   const selected = e.view === state.view ? e.d : -1; // else the row is elsewhere by now
   Object.assign(state, { selected, selRow: e.selRow, activeCol: e.col, selCol: -1, ext: null });
   paintCell();
   editing = e;
   e.moves = false;
+  e.refused = true;
   if (selected >= 0) keepRowInView(selected);
   cellInput.classList.add("editing");
   cellInput.readOnly = false;
   cellInput.value = text;
   cellInput.focus();
   fitCell();
+  if (e.error) setMessage(e.error, true, e.t);
+  tellTyping();
   scheduleRender();
 }
 
@@ -243,14 +284,17 @@ cellInput.addEventListener("blur", () => {
   // Switching to another app is not finishing.
   if (document.hasFocus()) endCell(true);
 });
-cellInput.addEventListener("input", () => {
+cellInput.addEventListener("input", (e) => {
   if (!editing) return;
-  if (!editing.typed) { editing.typed = true; invoke("set_typing", { on: true }); }
+  // Undone as far as to the text that was typed over, which can be a cut one.
+  if (e.inputType === "historyUndo" && editing.over && cellInput.value === editing.shown) { endCell(false); return; }
+  editing.typed = true;
+  tellTyping();
   fitCell();
   scheduleRender(); // the cell shows it too
 });
 cellInput.addEventListener("compositionstart", () => {
-  if (onCell() && !typeOver()) cellInput.blur();
+  if (onCell() && !typeOver()) { cellInput.blur(); setTimeout(() => { if (onGrid()) focusGrid(); }); }
 });
 // On a Mac these also come from the menu.
 cellInput.addEventListener("copy", (e) => { if (onCell()) { e.preventDefault(); copySelection(); } });
@@ -280,8 +324,8 @@ cellInput.addEventListener("keydown", (e) => {
     // While composing Korean, it only ends the composition.
     if (!e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
-      endCell(false);
       setMessage(""); // why the text was refused no longer matters
+      endCell(false);
     }
   }
 });
@@ -335,6 +379,7 @@ let filling = null; // the tab whose cells are being written, which Escape stops
 // where there are fewer values than cells.
 async function fillCells({ from, count, cols, values, select: marked }, done) {
   const t = state;
+  const { view } = t;
   await changeDocument(t, async (current) => {
     filling = t;
     const timer = setInterval(async () => {
@@ -348,17 +393,25 @@ async function fillCells({ from, count, cols, values, select: marked }, done) {
       r = await invoke("fill_cells", { tab: t.id, start: from + (t.view ? 0 : offset(t)), count, cols, values, view: t.view !== null });
     } finally {
       clearInterval(timer);
-      filling = null;
+      if (!r) filling = null;
     }
-    if (!current()) return;
-    if (r.rows === 0) { setMessage(tr("nothingChanged"), false, t); return; }
+    if (!current()) { filling = null; return; }
+    if (r.rows === 0) { filling = null; setMessage(tr("nothingChanged"), false, t); return; }
     takeEdit(t, r);
-    if (marked) Object.assign(t, { selected: from, activeCol: cols[0], selCol: -1, ext: { d: from + count - 1, c: cols.at(-1) } });
     resetCache(t);
-    t.selRow = null;
+    // Another cell may be typed into by now, or the filter be gone.
+    const mark = marked && view === t.view && editing?.t !== t;
+    if (mark) Object.assign(t, { selected: from, activeCol: cols[0], selCol: -1, ext: { d: from + count - 1, c: cols.at(-1) } });
+    const { selected } = t;
+    if (selected >= 0) {
+      const now = await invoke("get_rows", { tab: t.id, start: selected + (t.view ? 0 : offset(t)), count: 1, view: t.view !== null }).catch(() => null);
+      if (!current()) { filling = null; return; }
+      if (selected === t.selected && now?.ids.length) t.selRow = { id: now.ids[0], cells: now.rows[0] };
+    }
+    filling = null;
     setMessage(done, false, t);
     renderTabs();
-    if (t === state) { paintButtons(); paintCell(); render(); }
+    if (t === state) { paintButtons(); if (!editing) paintCell(); render(); }
   });
 }
 
@@ -377,21 +430,33 @@ async function clearCells() {
 // The cells in tab-separated text, as spreadsheets and this app copy them.
 function readCells(text) {
   if (text === "") return [];
-  if (sameBreaks(text) === copiedCell) return [[text]]; // one cell, copied as it is
+  // The clipboard can change the line breaks, and one cell is copied as it is.
+  if (copied && sameBreaks(text) === sameBreaks(copied.text)) {
+    if (copied.one) return [[copied.text]];
+    text = copied.text;
+  }
   const rows = [[]];
-  const cell = /"((?:[^"]|"")*)"(?=[\t\r\n]|$)|[^\t\r\n]*/y;
+  const end = /[\t\r\n]|$/g;
   for (let at = 0; ; ) {
-    cell.lastIndex = at;
-    const m = cell.exec(text);
-    rows.at(-1).push(m[1] === undefined ? m[0] : m[1].replaceAll('""', '"'));
-    at = cell.lastIndex;
+    let to = at;
+    if (text[at] === '"') {
+      do to = text.indexOf('"', to + 1); while (to > 0 && text[to + 1] === '"' && ++to);
+      if (to < 0 || !/^[\t\r\n]?$/.test(text[to + 1] ?? "")) to = at; // a quote like any other letter
+    }
+    if (to > at) rows.at(-1).push(text.slice(at + 1, to++).replaceAll('""', '"'));
+    else {
+      end.lastIndex = at;
+      to = end.exec(text).index;
+      rows.at(-1).push(text.slice(at, to));
+    }
+    at = to;
     if (at >= text.length) break;
     if (text[at] === "\t") { at++; continue; }
     at += text.startsWith("\r\n", at) ? 2 : 1;
     if (at >= text.length) break; // a line break at the end starts no row
     rows.push([]);
   }
-  const width = Math.max(...rows.map((r) => r.length));
+  const width = rows.reduce((n, r) => Math.max(n, r.length), 0);
   return rows.map((r) => [...r, ...Array(width - r.length).fill("")]);
 }
 

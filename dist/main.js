@@ -387,7 +387,7 @@ function getRow(src) {
 }
 
 async function fetchBlock(t, b) {
-  if (t.pending.has(b) || t.id === null || undoing) return;
+  if (t.pending.has(b) || t.id === null || undoing === t) return;
   const cacheGen = t.cacheGen;
   const inView = t.view !== null;
   t.pending.add(b);
@@ -599,7 +599,7 @@ function errorText(e) {
 // already applied, whatever the bar shows by now. "refresh" does the same after
 // rows came back, and then says `message`.
 async function applyView(what, prevSort = state.sort, t = state, message = "") {
-  if (t.totalRows === 0 || t.id === null || (undoing && what !== "refresh")) return;
+  if (t.totalRows === 0 || t.id === null || (undoing === t && what !== "refresh")) return;
   if (t.applying) {
     if (what !== "filter") return;
     // The conditions changed meanwhile, so the result under way is of no use.
@@ -721,7 +721,7 @@ async function clearView(t, message) {
 }
 
 function toggleSort(c) {
-  if (state.totalRows === 0 || state.applying || undoing) return;
+  if (state.totalRows === 0 || state.applying || undoing === state) return;
   const prev = state.sort;
   if (!prev || prev.col !== c) state.sort = { col: c, desc: false };
   else if (!prev.desc) state.sort = { col: c, desc: true };
@@ -761,7 +761,7 @@ $("search").addEventListener("input", scheduleRender);
 $("search-case").addEventListener("change", scheduleRender);
 $("search-regex").addEventListener("change", scheduleRender);
 $("opt-header").addEventListener("change", () => {
-  if (undoing) { $("opt-header").checked = state.headerOn; return; }
+  if (undoing === state) { $("opt-header").checked = state.headerOn; return; }
   state.headerOn = $("opt-header").checked;
   // Row numbers and column names depend on the header row; resetting the
   // cache also drops a find that was computed with the old offset.

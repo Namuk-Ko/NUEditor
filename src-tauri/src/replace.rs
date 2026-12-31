@@ -232,6 +232,9 @@ pub fn set_cell(doc: &Document, row: usize, col: usize, old: Option<&str>, text:
     let rec = doc.full_record(row);
     let spans: Vec<(usize, usize)> = doc.cell_spans(&rec).collect();
     let (s, e) = spans.get(col).copied().unwrap_or((rec.len(), rec.len()));
+    if text.is_empty() && col >= spans.len() {
+        return Ok(rec.into_owned());
+    }
     let (value, _, unmappable) = doc.enc.encode(text);
     if unmappable {
         return Err(format!("the text does not exist in {}", doc.enc.name()));
@@ -1130,6 +1133,7 @@ mod tests {
         let doc = open(&mut tmp, b"a,b,c\n1\n\n1,\"open\n", true);
         assert_eq!(edited(&doc, 1, 2, "x").unwrap(), "1,,x");
         assert_eq!(edited(&doc, 2, 1, "x").unwrap(), ",x");
+        assert_eq!(edited(&doc, 1, 2, "").unwrap(), "1");
         // The new cell would end up inside the quote that is never closed.
         assert!(edited(&doc, 3, 2, "x").is_err());
     }
