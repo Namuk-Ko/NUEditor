@@ -165,7 +165,7 @@ async function insertColumn(name) {
     if (!current()) return;
     $("column-dialog").close();
     renumberColumns(t, (x) => (x >= at ? x + 1 : x));
-    t.widths[at] = Math.max(DEFAULT_COL_W, Math.min(360, 24 + 8 * displayLength(name ?? "")));
+    t.widths[at] = Math.max(DEFAULT_COL_W, Math.min(360, nameWidth(name ?? "")));
     t.order.splice(t.order.indexOf(right ? c : c + 1) + (right ? 1 : 0), 0, at);
     layout(t);
     takeEdit(t, r);
