@@ -19,7 +19,7 @@ const BATCH_BYTES: usize = 64 << 20;
 const PART_BYTES: usize = 1 << 20;
 /// A longer record needs several times its size in memory. In practice it is
 /// the rest of a file after a stray quote.
-const MAX_RECORD: usize = 256 << 20;
+pub(crate) const MAX_RECORD: usize = 256 << 20;
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -66,8 +66,7 @@ struct Converter<'a> {
     delim: Delim,
     /// The delimiter stays, so records can be copied as they are.
     copy: bool,
-    to: &'static Encoding,
-    substitute: u8,
+    text: Transcoder,
     eol: &'static [u8],
     replace: Option<(&'a Replacer, Option<usize>)>,
 }
@@ -97,20 +96,37 @@ impl Converter<'_> {
             }
             &joined
         };
-        let clean = self.transcode(row, out);
+        let clean = self.text.write(row, out);
         out.extend_from_slice(self.eol);
         clean
     }
+}
 
-    fn transcode(&self, bytes: &[u8], out: &mut Vec<u8>) -> bool {
+/// Converts text between encodings.
+pub(crate) struct Transcoder {
+    from: &'static Encoding,
+    to: &'static Encoding,
+    substitute: u8,
+}
+
+impl Transcoder {
+    /// Characters that cannot be converted become one that is not part of
+    /// `delimiter`.
+    pub fn new(from: &'static Encoding, to: &'static Encoding, delimiter: &str) -> Self {
+        let substitute = *b"?_#*-.".iter().find(|&&b| !delimiter.contains(b as char)).unwrap_or(&b'?');
+        Self { from, to, substitute }
+    }
+
+    /// Appends `bytes`; returns false if a character had to be substituted.
+    pub fn write(&self, bytes: &[u8], out: &mut Vec<u8>) -> bool {
         // Same encoding: bytes go through untouched. Invalid UTF-8 does not, as
         // it would make the new file look like CP949 when opened.
-        let same = self.to == self.doc.enc && (self.to != UTF_8 || std::str::from_utf8(bytes).is_ok());
+        let same = self.to == self.from && (self.to != UTF_8 || std::str::from_utf8(bytes).is_ok());
         if same || bytes.is_ascii() {
             out.extend_from_slice(bytes);
             return true;
         }
-        let (text, broken) = self.doc.enc.decode_without_bom_handling(bytes);
+        let (text, broken) = self.from.decode_without_bom_handling(bytes);
         let (encoded, _, unmappable) = self.to.encode(&text);
         if !unmappable {
             out.extend_from_slice(&encoded);
@@ -150,7 +166,7 @@ pub(crate) fn write_cell(raw: &[u8], quote_aware: bool, delim: &Delim, out: &mut
 
 /// Splits the rows from `start` into parts of about `PART_BYTES` each, up to
 /// `BATCH_BYTES` in total.
-fn batch(start: usize, rows: usize, len: impl Fn(usize) -> usize) -> Vec<Range<usize>> {
+pub(crate) fn batch(start: usize, rows: usize, mut len: impl FnMut(usize) -> usize) -> Vec<Range<usize>> {
     let mut parts = Vec::new();
     let (mut from, mut size, mut total) = (start, 0, 0);
     for i in start..rows {
@@ -202,12 +218,53 @@ where
         doc,
         delim: Delim::new(&bytes, doc.enc == EUC_KR),
         copy: options.delimiter == doc.delimiter(),
-        to,
-        substitute: *b"?_#*-.".iter().find(|&&b| !options.delimiter.contains(b as char)).unwrap_or(&b'?'),
+        text: Transcoder::new(doc.enc, to, options.delimiter),
         eol: if doc.uses_crlf() { b"\r\n" } else { b"\n" },
         replace: options.replace,
     };
+    // A replace can make rows longer than measured here, so smaller batches
+    // keep the memory in bounds for all but extreme replacements.
+    let shrink = if options.replace.is_some() { 16 } else { 1 };
+    let parts = |next| {
+        let ranges = batch(next, rows, |i| doc.record_len(row_at(i)) * shrink);
+        if ranges.iter().any(|r| doc.record_len(row_at(r.start)) > MAX_RECORD) {
+            return Err("a row is too long".into());
+        }
+        Ok(ranges)
+    };
+    let write = |range: Range<usize>, out: &mut Vec<u8>| {
+        let (mut lossy, mut first) = (0, None);
+        for i in range {
+            if cancel.load(Relaxed) {
+                break;
+            }
+            let row = row_at(i);
+            if !converter.write_row(row, i + 1 == rows, out) {
+                lossy += 1;
+                first.get_or_insert(row as u64);
+            }
+        }
+        (lossy, first)
+    };
+    let bom = options.target == Target::Utf8Bom;
+    write_file(path, rows, bom, options.allow_lossy, parts, write, done, cancel)
+}
 
+/// Writes `rows` rows to `path` by way of a temporary file. `parts` splits the
+/// rows from a given one on into ranges to write in parallel, a batch at a
+/// time. `write` appends one range and returns how many of its rows have
+/// characters that cannot be converted, and the id of the first of them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_file(
+    path: &Path,
+    rows: usize,
+    bom: bool,
+    allow_lossy: bool,
+    parts: impl Fn(usize) -> Result<Vec<Range<usize>>, String>,
+    write: impl Fn(Range<usize>, &mut Vec<u8>) -> (u64, Option<u64>) + Sync,
+    done: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<Outcome, String> {
     // A short name of its own, since `path` may already be as long as allowed.
     static SAVES: AtomicU64 = AtomicU64::new(0);
     let id = SAVES.fetch_add(1, Relaxed);
@@ -216,44 +273,29 @@ where
     let mut guard = TempFile(Some(tmp.clone()));
     let mut w = BufWriter::with_capacity(1 << 20, file);
     let failed = |e: std::io::Error| format!("cannot write file: {e}");
-    if options.target == Target::Utf8Bom {
+    if bom {
         w.write_all(b"\xEF\xBB\xBF").map_err(failed)?;
     }
 
     let mut outcome = Outcome { rows: rows as u64, ..Outcome::default() };
-    // A replace can make rows longer than measured here, so smaller batches
-    // keep the memory in bounds for all but extreme replacements.
-    let shrink = if options.replace.is_some() { 16 } else { 1 };
     let mut next = 0;
     while next < rows {
-        let ranges = batch(next, rows, |i| doc.record_len(row_at(i)) * shrink);
+        let ranges = parts(next)?;
         next = ranges.last().map_or(rows, |r| r.end);
-        if ranges.iter().any(|r| doc.record_len(row_at(r.start)) > MAX_RECORD) {
-            return Err("a row is too long".into());
-        }
-        let parts: Vec<(Vec<u8>, u64, Option<u64>)> = ranges
+        let written: Vec<(Vec<u8>, u64, Option<u64>)> = ranges
             .into_par_iter()
             .map(|range| {
-                let (mut out, mut lossy, mut first) = (Vec::new(), 0, None);
-                for i in range {
-                    if cancel.load(Relaxed) {
-                        break;
-                    }
-                    let row = row_at(i);
-                    if !converter.write_row(row, i + 1 == rows, &mut out) {
-                        lossy += 1;
-                        first.get_or_insert(row as u64);
-                    }
-                }
+                let mut out = Vec::new();
+                let (lossy, first) = write(range, &mut out);
                 (out, lossy, first)
             })
             .collect();
         if cancel.load(Relaxed) {
             return Err("cancelled".into());
         }
-        for (out, lossy, first) in parts {
+        for (out, lossy, first) in written {
             // Once the save is known to be refused, only the count matters.
-            if options.allow_lossy || outcome.lossy_rows + lossy == 0 {
+            if allow_lossy || outcome.lossy_rows + lossy == 0 {
                 w.write_all(&out).map_err(failed)?;
             }
             outcome.lossy_rows += lossy;
@@ -261,7 +303,7 @@ where
         }
         done.store(next as u64, Relaxed);
     }
-    if outcome.lossy_rows > 0 && !options.allow_lossy {
+    if outcome.lossy_rows > 0 && !allow_lossy {
         return Ok(outcome);
     }
     let file = w.into_inner().map_err(|e| failed(e.into_error()))?;

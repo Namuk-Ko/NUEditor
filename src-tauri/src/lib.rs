@@ -2,6 +2,7 @@ mod copy;
 mod delimiter;
 pub mod doc;
 mod index;
+pub mod join;
 pub mod matcher;
 mod parse;
 pub mod replace;
