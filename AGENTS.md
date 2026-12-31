@@ -150,7 +150,6 @@ PR을 머지할 때마다 릴리스하지 않습니다. 마일스톤에 넣은 �
 | 설치 파일과 포터블 zip을 함께 올림 | 포터블은 가볍게 써 보기 좋고, 설치 파일은 WebView2가 없는 PC에서도 준비해 줌 |
 | 앱은 하나만 켜짐. 다시 켜면 켜진 창에 파일을 넘김 | 탐색기에서 연 파일이 새 탭으로 모임 |
 | Windows에서 Tauri의 `fileAssociations`를 쓰지 않고 `installer.nsh`로 등록 | `fileAssociations`는 CSV를 여는 기본 앱을 바꿔 버림. 연결 프로그램 목록에만 넣음 |
-| 저장소 설명에 editor가 아니라 viewer라고 씀 | 아직 셀을 편집할 수 없음. 편집 기능이 생기면 설명과 Topics를 바꿈 |
 | 이름은 `NUEditor`, 내부 이름은 `nueditor`와 `local.nueditor.app` | 내부 이름을 바꾸면 기존 설치와 이어지지 않음 |
 
 ## 5. 알려진 한계
