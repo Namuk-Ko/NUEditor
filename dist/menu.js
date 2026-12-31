@@ -4,8 +4,9 @@
 
 const menu = $("menu");
 
-// items: { label, action, disabled?, hint? } or "-" for a separator.
-function showMenu(x, y, items) {
+// items: { label, action, disabled?, hint? } or "-" for a separator. The menu
+// takes the keyboard; opened with it, the first item is chosen already.
+function showMenu(x, y, items, keyboard = false) {
   const frag = document.createDocumentFragment();
   for (const item of items) {
     if (item === "-") {
@@ -16,6 +17,8 @@ function showMenu(x, y, items) {
     }
     const el = document.createElement("button");
     el.className = "item";
+    el.setAttribute("role", "menuitem");
+    el.tabIndex = -1;
     el.disabled = !!item.disabled;
     const label = document.createElement("span");
     label.textContent = item.label;
@@ -35,10 +38,46 @@ function showMenu(x, y, items) {
   const r = menu.getBoundingClientRect();
   menu.style.left = `${Math.min(x, window.innerWidth - r.width - 4)}px`;
   menu.style.top = `${Math.min(y, window.innerHeight - r.height - 4)}px`;
+  (keyboard ? menuItems()[0] : menu).focus({ preventScroll: true });
 }
 
 function hideMenu() {
+  if (menu.contains(document.activeElement)) focusGrid();
   menu.hidden = true;
+}
+
+const menuItems = () => [...menu.querySelectorAll(".item:not(:disabled)")];
+
+menu.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.key === "Escape") return; // the window handles these
+  e.stopPropagation();
+  const items = menuItems();
+  const at = items.indexOf(document.activeElement);
+  const to = { ArrowDown: at + 1, ArrowUp: at < 0 ? -1 : at - 1, Home: 0, End: -1 }[e.key];
+  if (to !== undefined) items.at(to % items.length).focus();
+  else if (e.key === "Tab") hideMenu();
+  else return;
+  e.preventDefault();
+});
+menu.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// Opens the menu of what is selected, where that is.
+function openMenu() {
+  const sel = selection();
+  if (!sel || state.id === null) return;
+  const c = sel.kind === "cols" ? state.selCol : state.activeCol;
+  if (sel.kind !== "cols") keepRowInView(state.selected);
+  scrollToColumn(c);
+  // Scrolling closes a menu, so it opens once that is over.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!onGrid() || !selection()) return;
+    const row = sel.kind === "cols" ? "#head > .hcell" : `.row[data-row="${state.selected}"] .cell`;
+    const el = viewport.querySelector(c >= 0 ? `${row}[data-col="${c}"]` : `${row}.gutter`);
+    if (!el) return;
+    const { left, bottom } = el.getBoundingClientRect();
+    if (sel.kind === "cols") headerMenu(c, left + 8, bottom, true);
+    else cellMenu(state.selected, c, left + 8, bottom, true);
+  }));
 }
 
 window.addEventListener("mousedown", (e) => { if (!menu.hidden && !menu.contains(e.target)) hideMenu(); });
@@ -159,7 +198,7 @@ function filterByColumn(c) {
 
 // ---------- menus ----------
 
-function headerMenu(c, x, y) {
+function headerMenu(c, x, y, keyboard) {
   const shown = state.lay.shown;
   const pos = shown.indexOf(c);
   const sorted = state.sort && state.sort.col === c;
@@ -188,10 +227,10 @@ function headerMenu(c, x, y) {
     { label: tr("addColumnLeft"), hint: "Ctrl+Shift+=", action: () => addColumn(c, false), disabled: busy },
     { label: tr("addColumnRight"), action: () => addColumn(c, true), disabled: busy },
     { label: tr("deleteColumns", { columns: tr("columns", { n: cols.length }) }), hint: "Ctrl+-", action: () => deleteColumns(cols), disabled: busy || cols.length >= shown.length },
-  ]);
+  ], keyboard);
 }
 
-function cellMenu(d, c, x, y) {
+function cellMenu(d, c, x, y, keyboard) {
   const frozen = state.frozenRows > 0 || state.lay.frozen.length > 0;
   const sel = selection();
   const { kind } = sel;
@@ -211,7 +250,7 @@ function cellMenu(d, c, x, y) {
     { label: tr("freezeRowsHere"), action: () => freezeRows(d + 1) },
     { label: tr("freezePanes"), action: () => freezePanes(d, c), disabled: c < 0 },
     { label: tr("unfreezeAll"), action: unfreezeAll, disabled: !frozen },
-  ]);
+  ], keyboard);
 }
 
 viewport.addEventListener("contextmenu", (e) => {

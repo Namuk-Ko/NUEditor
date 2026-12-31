@@ -52,7 +52,7 @@ function savedName(path, delim) {
 }
 
 function lockSave(locked) {
-  for (const el of saveDialog.querySelectorAll("select, input, #save-ok")) el.disabled = locked;
+  lockControls(saveDialog, saveDialog.querySelectorAll("select, input, #save-ok"), locked);
   if (replacing) $("save-view").disabled = true;
 }
 

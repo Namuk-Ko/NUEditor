@@ -101,13 +101,15 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+G | Go to a row number |
 | Drag, Shift+click, Shift+arrow keys | Select several cells (whole rows or columns from the row numbers or column names) |
 | Ctrl+A | Select everything |
+| Ctrl+Space, Shift+Space | Select the whole column, the whole row of the selected cell |
+| Menu key, Shift+F10 | Open the menu for the selection (arrow keys to choose, Enter to run). With a column selected: sort, freeze, hide |
 | Ctrl+C | Copy the selected cells |
 | Ctrl+Shift+C | Copy the whole selected rows |
 | Ctrl+V | Paste from the selected cell on |
 | Ctrl+Home, Ctrl+End | First row, last row |
 | Ctrl+Tab | Next tab |
 | Ctrl+W | Close the tab |
-| Esc | Cancel a running filter, sort, count, clearing or pasting |
+| Esc | Cancel a running filter, sort, count, clearing or pasting. From the search or filter box, go back to the grid |
 
 ## Speed
 
