@@ -127,8 +127,10 @@ function paintButtons() {
 // Size, rows without the header, and how the file was read.
 function metaText(t) {
   if (t.totalRows === 0) return "";
+  const total = rowsText(t.totalRows - offset(t));
   return tr("meta", {
-    rows: rowsText(t.totalRows - offset(t)),
+    // Searching and sorting replace the message that told it.
+    rows: t.view && t.applied ? tr("filteredRows", { rows: rowsText(t.view.count), total }) : total,
     size: formatBytes(t.size),
     enc: t.enc === "EUC-KR" ? "CP949" : t.enc,
     delim: delimiterName(t.delimUsed),
@@ -178,7 +180,11 @@ function renderTabs() {
     frag.append(el);
   });
   $("tabs").replaceChildren(frag);
+  // Only when it changes, as the user may be looking at other tabs.
+  if (state !== tabInView) $("tabs").querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  tabInView = state;
 }
+let tabInView = null;
 
 function activate(t) {
   if (t === state) return;
@@ -440,6 +446,8 @@ function absorbColumns(t, rows, measure) {
       if (measure) widths[c] = Math.max(widths[c], Math.min(360, 24 + 8 * displayLength(row[c])));
     }
   }
+  // A name shares its cell with the sort button and the mark of a filter.
+  if (measure) rows[0]?.forEach((name, c) => { widths[c] = Math.max(widths[c], Math.min(360, 48 + 8 * displayLength(name))); });
   if (measure && rows.length > 0) t.header = rows[0];
   layout(t);
   if (t === state && (measure || widths.length !== before)) refreshColumnSelect();
