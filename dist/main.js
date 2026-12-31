@@ -47,6 +47,7 @@ function blankTab() {
     applying: false,
     headerOn: true,
     quoteAware: true,
+    encoding: "",     // "utf8" or "cp949" if the user chose one, else detected
     delim: "",        // delimiter text, or "" to detect
     notice: null,     // { suggestion } while the delimiter looks wrong
     noticeOff: false, // the user chose to keep the delimiter
@@ -104,6 +105,7 @@ function paintChrome() {
   paintStatus();
   $("opt-header").checked = state.headerOn;
   $("opt-quote").checked = state.quoteAware;
+  $("opt-enc").value = state.encoding;
   paintDelimiter();
   paintButtons();
   paintNotice();
@@ -307,7 +309,7 @@ async function openPath(path, t = null) {
   let id;
   try {
     id = await invoke("open_file", {
-      path, quoteAware: t.quoteAware, delimiter: t.delim || null, tab: t.id,
+      path, quoteAware: t.quoteAware, delimiter: t.delim || null, encoding: t.encoding || null, tab: t.id,
     });
   } catch (e) {
     if (gen === t.gen) setMessage(errorText(e), true, t);
@@ -802,6 +804,16 @@ $("opt-quote").addEventListener("change", async () => {
     return;
   }
   t.quoteAware = $("opt-quote").checked;
+  if (t.path) openPath(t.path, t);
+});
+$("opt-enc").addEventListener("change", async () => {
+  const t = state;
+  const encoding = $("opt-enc").value;
+  if (!(await mayDiscard(t, "discardReopen"))) {
+    if (t === state) $("opt-enc").value = t.encoding;
+    return;
+  }
+  t.encoding = encoding;
   if (t.path) openPath(t.path, t);
 });
 

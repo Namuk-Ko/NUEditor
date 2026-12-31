@@ -103,11 +103,13 @@ pub struct Document {
 }
 
 impl Document {
-    /// Reads the file with `delimiter`, or with the one its first line has.
+    /// Reads the file with `delimiter`, or with the one its first line has, and
+    /// in `encoding`, or in the one it seems to have.
     pub fn open_with(
         path: &str,
         quote_aware: bool,
         delimiter: Option<&str>,
+        encoding: Option<text::Choice>,
         progress: &AtomicU64,
         cancel: &AtomicBool,
     ) -> Result<Self, String> {
@@ -123,7 +125,7 @@ impl Document {
             Some(unsafe { Mmap::map(&file) }.map_err(|e| format!("cannot map file: {e}"))?)
         };
         let data: &[u8] = mmap.as_deref().unwrap_or(&[]);
-        let (enc, bom) = text::detect(data)?;
+        let (enc, bom) = text::encoding_of(data, encoding)?;
         let delim = match delimiter {
             Some(text) => new_delimiter(enc, text)?,
             None => {
@@ -168,7 +170,7 @@ impl Document {
     }
 
     pub fn open(path: &str, quote_aware: bool, progress: &AtomicU64, cancel: &AtomicBool) -> Result<Self, String> {
-        Self::open_with(path, quote_aware, None, progress, cancel)
+        Self::open_with(path, quote_aware, None, None, progress, cancel)
     }
 
     /// Only for files without stray quotes, whose rows do not depend on it.
@@ -283,9 +285,9 @@ impl Document {
         if i < self.file_rows() { self.bytes_of(i).len() } else { 0 }
     }
 
-    /// Whether the file starts with a byte order mark.
+    /// Whether the file starts with a byte order mark. Read as CP949 it is text.
     pub fn has_bom(&self) -> bool {
-        self.data().starts_with(b"\xEF\xBB\xBF")
+        self.enc == encoding_rs::UTF_8 && self.data().starts_with(b"\xEF\xBB\xBF")
     }
 
     /// Row `i` as it is in the file, line end included.
@@ -677,7 +679,7 @@ mod tests {
         // One in the middle of a cell is text and merges nothing.
         std::fs::write(&path, b"id|size\n1|5\" screen\n2|6\", \"x\"\n").unwrap();
         for delimiter in [None, Some("|")] {
-            let doc = Document::open_with(path.to_str().unwrap(), true, delimiter, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+            let doc = Document::open_with(path.to_str().unwrap(), true, delimiter, None, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
             assert!(!doc.suspect_quotes);
             assert_eq!(doc.rows(1, 2, 100), vec![vec!["1", "5\" screen"], vec!["2", "6\", \"x\""]]);
         }

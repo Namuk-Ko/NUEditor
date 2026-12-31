@@ -259,12 +259,13 @@ async fn pick_file(all_files: String, app: tauri::AppHandle, window: tauri::Webv
 }
 
 /// Opens `path` in a new tab, or in place of tab `tab`. Returns the tab id.
-/// Without `delimiter` the delimiter is detected.
+/// Without `delimiter` or `encoding` they are detected.
 #[tauri::command]
 fn open_file(
     path: String,
     quote_aware: bool,
     delimiter: Option<String>,
+    encoding: Option<text::Choice>,
     tab: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<u32, String> {
@@ -295,7 +296,7 @@ fn open_file(
     std::thread::spawn(move || {
         let job = &new.job;
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            Document::open_with(&path, quote_aware, delimiter.as_deref(), &job.progress, &job.cancel)
+            Document::open_with(&path, quote_aware, delimiter.as_deref(), encoding, &job.progress, &job.cancel)
         }))
         .unwrap_or_else(|_| Err("internal error while indexing".into()))
         .map(Arc::new);
