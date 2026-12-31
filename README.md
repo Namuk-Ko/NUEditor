@@ -64,7 +64,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Get asked to reopen a file that another program changed while it was open
 
 **Join**
-- Add columns from another file where the keys match. Use several columns as the key, or treat `001` and `1` as the same
+- Add columns from another file where the keys match. Use several columns as the key, or treat `001` and `1`, or `1,000` and `1000`, as the same
 - See how many rows match and how many the result will have before saving
 - Leave cells empty or leave the row out when nothing matches, and add all matches or only the first. The result is saved to a new file
 

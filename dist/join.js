@@ -61,6 +61,7 @@ async function openJoinDialog() {
   };
   $("j-case").checked = true;
   $("j-zeros").checked = false;
+  $("j-numbers").checked = false;
   $("j-inner").value = "";
   $("j-first").value = "";
   $("j-pending").hidden = !isPending(t);
@@ -235,7 +236,7 @@ const joinRequest = (j) => ({
     take: takeBoxes().filter((b) => b.checked).map((b) => ({ col: Number(b.value), name: letterName(Number(b.value)) })),
     suffix: stemOf(j.other.path),
     inner: $("j-inner").value !== "", firstOnly: $("j-first").value !== "",
-    matchCase: $("j-case").checked, ignoreZeros: $("j-zeros").checked,
+    matchCase: $("j-case").checked, ignoreZeros: $("j-zeros").checked, numbers: $("j-numbers").checked,
   },
   view: j.t.view !== null && $("j-view").checked,
   header: j.t.headerOn, otherHeader: j.other.headerOn,
@@ -286,8 +287,16 @@ function describeJoin(info) {
   if (info.most > 1) parts.push(tr("joinMost", { rows: rowsText(info.most) }));
   if (info.extra_columns > 0) parts.push(tr("joinExtra", { columns: tr("columns", { n: info.extra_columns }) }));
   if (info.too_many) parts.push(tr("joinTooMany"));
-  if (info.matched === 0) parts.splice(0, parts.length, tr("joinNothing"));
+  if (info.matched === 0) parts.splice(0, parts.length, nothingText());
   jNote(parts.join(" "), info.too_many || info.matched === 0);
+}
+
+// Says which settings could still make keys the same.
+function nothingText() {
+  const left = [["j-case", true, "matchCase"], ["j-zeros", false, "joinZeros"], ["j-numbers", false, "joinNumbers"]]
+    .filter(([id, strict]) => $(id).checked === strict)
+    .map(([, , key]) => `"${tr(key)}"`);
+  return left.length > 0 ? tr("joinNothingTry", { options: left.join(", ") }) : tr("joinNothing");
 }
 
 const stemOf = (path) => baseName(path).replace(/\.(csv|tsv|txt)$/i, "");
@@ -405,4 +414,4 @@ $("j-all").addEventListener("change", () => {
   for (const box of takeBoxes()) box.checked = $("j-all").checked;
   recount();
 });
-for (const id of ["j-case", "j-zeros", "j-inner", "j-first", "j-view"]) $(id).addEventListener("change", recount);
+for (const id of ["j-case", "j-zeros", "j-numbers", "j-inner", "j-first", "j-view"]) $(id).addEventListener("change", recount);
