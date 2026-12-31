@@ -130,7 +130,7 @@ fn holds(op: Op, ord: Ordering) -> bool {
 
 /// Whether a number has a leading zero, as in `007`: an identifier rather than
 /// an amount, so it only equals the same text.
-fn is_code(bytes: &[u8]) -> bool {
+pub(crate) fn is_code(bytes: &[u8]) -> bool {
     let b = bytes.trim_ascii();
     b.len() > 1 && b[0] == b'0' && b[1].is_ascii_digit()
 }
