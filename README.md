@@ -42,7 +42,7 @@ The app is not code-signed, so you will see a security warning the first time yo
 **Opening files**
 - Open several files in tabs (you can drop files onto the window)
 - Open files straight from "Open with" in Explorer or Finder. If the app is already running, they open as new tabs
-- Detect UTF-8 or CP949 (EUC-KR) encoding and the delimiter automatically
+- Detect UTF-8 or CP949 (EUC-KR) encoding and the delimiter automatically, or choose them yourself
 - Choose the delimiter (comma, tab, pipe, semicolon, pilcrow) or type your own
 - Warn you when the delimiter does not seem to fit, and suggest one that does
 - Read quoted cells that contain commas or line breaks

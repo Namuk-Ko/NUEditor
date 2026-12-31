@@ -372,6 +372,7 @@ async function showJoined(from, path, message, files) {
   const t = blankTab();
   t.path = path;
   t.headerOn = from.headerOn;
+  t.encoding = from.encoding;
   t.delim = from.delimUsed;
   t.delimText = DELIMITERS[t.delim] ? null : escapeDelimiter(t.delim);
   t.noticeOff = true;

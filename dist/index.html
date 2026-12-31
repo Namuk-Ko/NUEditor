@@ -23,6 +23,13 @@
       </label>
       <input id="delim-custom" type="text" maxlength="16" spellcheck="false" hidden
         data-t-placeholder="delimCustom.ph" data-t-title="delimCustom.tip" data-t-aria-label="delimCustom.aria" />
+      <label class="check"><span data-t="encoding"></span>
+        <select id="opt-enc" data-t-title="encoding.tip">
+          <option value="" data-t="auto"></option>
+          <option value="utf8">UTF-8</option>
+          <option value="cp949">CP949</option>
+        </select>
+      </label>
     </div>
     <div class="group find">
       <input id="goto" type="number" min="1" data-t-placeholder="goto.ph" />

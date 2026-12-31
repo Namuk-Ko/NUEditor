@@ -715,7 +715,7 @@ mod tests {
         let pieces = ["a", "1", ",", ",", "\"", "\"", "\r", "|", "||", "\u{b6}", "가", " ", "\n", "\n1,"];
         let open_with = |name: &str, quote_aware, delimiter: &str| {
             let path = d.0.join(name);
-            Document::open_with(path.to_str().unwrap(), quote_aware, Some(delimiter), &AtomicU64::new(0), &AtomicBool::new(false)).unwrap()
+            Document::open_with(path.to_str().unwrap(), quote_aware, Some(delimiter), None, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap()
         };
         for round in 0..300 {
             let mut doc = |name: &str| {

@@ -7,26 +7,40 @@ use rayon::prelude::*;
 
 const SAMPLE: usize = 1 << 20;
 
-/// Returns the encoding and the BOM length to skip.
-pub fn detect(data: &[u8]) -> Result<(&'static Encoding, usize), String> {
-    if let Some((enc, bom)) = Encoding::for_bom(data) {
-        if enc == UTF_16LE || enc == UTF_16BE {
-            return Err("UTF-16 files are not supported yet".into());
-        }
-        return Ok((enc, bom));
+/// The encodings a file can be read in, when the user chooses.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Choice {
+    Utf8,
+    Cp949,
+}
+
+/// Returns the encoding, chosen or else detected, and the BOM length to skip.
+pub fn encoding_of(data: &[u8], choice: Option<Choice>) -> Result<(&'static Encoding, usize), String> {
+    let mark = Encoding::for_bom(data);
+    if mark.is_some_and(|(enc, _)| enc == UTF_16LE || enc == UTF_16BE) {
+        return Err("UTF-16 files are not supported yet".into());
     }
+    match (choice, mark) {
+        (Some(Choice::Cp949), _) => Ok((EUC_KR, 0)),
+        (_, Some(found)) => Ok(found),
+        (Some(Choice::Utf8), None) => Ok((UTF_8, 0)),
+        (None, None) => Ok((detect(data), 0)),
+    }
+}
+
+fn detect(data: &[u8]) -> &'static Encoding {
     // Plain ASCII says nothing about the encoding, so sample from the first
     // part that has other characters.
     let start = data.par_chunks(SAMPLE).position_first(|c| !c.is_ascii()).unwrap_or(0) * SAMPLE;
     let sample = &data[start..data.len().min(start + SAMPLE)];
-    let enc = match std::str::from_utf8(sample) {
+    match std::str::from_utf8(sample) {
         Ok(_) => UTF_8,
         // error_len() == None means the sample just cut a valid char in half.
         Err(e) if e.error_len().is_none() => UTF_8,
         Err(_) if mostly_utf8(sample) => UTF_8,
         Err(_) => EUC_KR,
-    };
-    Ok((enc, 0))
+    }
 }
 
 /// Whether this is UTF-8 with a few broken characters. Short CP949 text can
@@ -55,31 +69,41 @@ mod tests {
 
     #[test]
     fn plain_utf8() {
-        let (enc, bom) = detect("이름,나이\n".as_bytes()).unwrap();
+        let (enc, bom) = encoding_of("이름,나이\n".as_bytes(), None).unwrap();
         assert_eq!((enc, bom), (UTF_8, 0));
     }
 
     #[test]
     fn utf8_bom_is_skipped() {
-        let (enc, bom) = detect(b"\xEF\xBB\xBFa,b").unwrap();
+        let (enc, bom) = encoding_of(b"\xEF\xBB\xBFa,b", None).unwrap();
         assert_eq!((enc, bom), (UTF_8, 3));
+    }
+
+    #[test]
+    fn a_chosen_encoding_is_not_judged() {
+        let korean = encode(EUC_KR, "이름");
+        assert_eq!(encoding_of(&korean, Some(Choice::Utf8)).unwrap(), (UTF_8, 0));
+        assert_eq!(encoding_of("이름".as_bytes(), Some(Choice::Cp949)).unwrap(), (EUC_KR, 0));
+        assert_eq!(encoding_of(b"\xEF\xBB\xBFa", Some(Choice::Utf8)).unwrap(), (UTF_8, 3));
+        assert_eq!(encoding_of(b"\xEF\xBB\xBFa", Some(Choice::Cp949)).unwrap(), (EUC_KR, 0));
+        assert!(encoding_of(b"\xFF\xFEa\x00", Some(Choice::Cp949)).is_err());
     }
 
     #[test]
     fn encoding_is_judged_after_a_long_ascii_start() {
         let mut bytes = vec![b'a'; SAMPLE + 10];
         bytes.extend(encode(EUC_KR, "이름"));
-        assert_eq!(detect(&bytes).unwrap().0, EUC_KR);
+        assert_eq!(detect(&bytes), EUC_KR);
         bytes.truncate(SAMPLE + 10);
-        assert_eq!(detect(&bytes).unwrap().0, UTF_8);
+        assert_eq!(detect(&bytes), UTF_8);
         bytes.extend("이름".as_bytes());
-        assert_eq!(detect(&bytes).unwrap().0, UTF_8);
+        assert_eq!(detect(&bytes), UTF_8);
     }
 
     #[test]
     fn cp949_detected_and_round_trips() {
         let bytes = encode(EUC_KR, "이름,나이");
-        let (enc, _) = detect(&bytes).unwrap();
+        let enc = detect(&bytes);
         assert_eq!(enc, EUC_KR);
         assert_eq!(decode(enc, &bytes), "이름,나이");
     }
@@ -89,7 +113,7 @@ mod tests {
         let mut bytes = "번호,이름\n1,가나다\n2,라마바\n".as_bytes().to_vec();
         bytes.remove(20);
         assert!(std::str::from_utf8(&bytes).is_err());
-        assert_eq!(detect(&bytes).unwrap().0, UTF_8);
+        assert_eq!(detect(&bytes), UTF_8);
         // Every CP949 syllable, and symbols, some of which look like UTF-8.
         let all: String = ('가'..='힣').chain("㎡①②③αβγ─│┌┐±×÷°′″℃".chars()).collect();
         let short = all.chars().collect::<Vec<_>>();
@@ -97,13 +121,13 @@ mod tests {
             let bytes = encode(EUC_KR, &format!("a,{}\n", text.iter().collect::<String>()));
             // A few of them are flawless UTF-8 as well.
             if std::str::from_utf8(&bytes).is_err() {
-                assert_eq!(detect(&bytes).unwrap().0, EUC_KR, "{text:?}");
+                assert_eq!(detect(&bytes), EUC_KR, "{text:?}");
             }
         }
     }
 
     #[test]
     fn utf16_rejected() {
-        assert!(detect(b"\xFF\xFEa\x00").is_err());
+        assert!(encoding_of(b"\xFF\xFEa\x00", None).is_err());
     }
 }
