@@ -37,6 +37,27 @@ impl Delim {
         self.by_char || self.bytes.len() > 1
     }
 
+    /// Whether `before`, the text of the file up to some place outside quotes,
+    /// ends with a delimiter that `find` would stop at. The last bytes alone do
+    /// not tell: `|||` with the delimiter `||` ends one byte after it.
+    pub fn ends(&self, before: &[u8]) -> bool {
+        if !before.ends_with(&self.bytes) {
+            return false;
+        }
+        if self.bytes.len() == 1 && !self.by_char {
+            return true;
+        }
+        // Neither can be part of a delimiter, so matches start anew after them.
+        let mut at = memchr::memrchr2(b'\n', b'"', before).map_or(0, |p| p + 1);
+        while at < before.len() {
+            match self.find(&before[at..]) {
+                Some(p) => at += p + self.bytes.len(),
+                None => return false,
+            }
+        }
+        true
+    }
+
     /// First delimiter in `hay`, which must start on a character.
     fn find(&self, hay: &[u8]) -> Option<usize> {
         let first = self.bytes[0];

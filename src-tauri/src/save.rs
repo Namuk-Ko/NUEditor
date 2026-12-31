@@ -85,7 +85,7 @@ impl Converter<'_> {
         // move it up, where a plain copy would swallow the rows after it.
         let unclosed = || {
             self.doc.quote_aware
-                && memchr::memchr_iter(b'"', rec).count() % 2 == 1
+                && memchr::memchr(b'"', rec).is_some()
                 && self.doc.cell_spans(rec).last().is_some_and(|(s, e)| !parse::is_closed(&rec[s..e]))
         };
         // A CR at the end of the last cell would become part of the line end.
@@ -404,6 +404,21 @@ mod tests {
             let target = if doc.enc == UTF_8 { Target::Utf8 } else { Target::Cp949 };
             d.save(&doc, ",", target, false).unwrap();
             assert_eq!(d.read(), b"a,\" b\"\n\"5\"\" x\",\xff\n");
+        }
+    }
+
+    #[test]
+    fn an_open_quote_does_not_swallow_the_rows_after_it() {
+        let d = Dir::new();
+        for last in ["9,\"open", "9,5\" pipe,\"open", "9,\"\"\"open"] {
+            let doc = d.source(format!("1,a\n2,b\n{last}").as_bytes(), true);
+            let o = Options { delimiter: ",", target: Target::Utf8, allow_lossy: false, replace: None };
+            save(&doc, &d.0.join("out"), 3, |i| 2 - i, &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+            let back = d.open("out", true);
+            assert_eq!(back.row_count(), 3, "{last}");
+            for i in 0..3 {
+                assert_eq!(back.full_cells(i), doc.full_cells(2 - i), "{last}");
+            }
         }
     }
 

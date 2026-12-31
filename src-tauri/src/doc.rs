@@ -132,7 +132,7 @@ impl Document {
                 parse::Delim::new(&[parse::detect_delimiter(first)], enc == encoding_rs::EUC_KR)
             }
         };
-        let index = index::build_record_starts(data, bom, quote_aware, delim.bytes(), progress, cancel)
+        let index = index::build_record_starts(data, bom, quote_aware, &delim, progress, cancel)
             .ok_or("cancelled")?;
         let starts = index.starts;
         let max_gap = starts
@@ -184,20 +184,10 @@ impl Document {
 
     /// Whether the delimiter in use fits the first rows of the file.
     pub fn check_delimiter(&self) -> Verdict {
-        let mut budget = 1 << 20;
-        let mut rows = Vec::new();
-        for i in 0..self.row_count().min(300) {
-            let rec = self.raw(self.id_at(i)).0;
-            let rec = &rec[..rec.len().min(MAX_RECORD_BYTES)];
-            if rec.len() > budget || rows.len() == 200 {
-                break;
-            }
-            budget -= rec.len();
-            if !rec.is_empty() {
-                rows.push(rec);
-            }
-        }
-        delimiter::check(&rows, &self.delim, self.quote_aware, self.enc)
+        let data = self.data();
+        let first = self.starts().first().map_or(data.len(), |&s| s as usize);
+        let end = data.len().min(first + (1 << 20));
+        delimiter::check(&data[first..end], end == data.len(), &self.delim, self.quote_aware, self.enc)
     }
 
     pub(crate) fn data(&self) -> &[u8] {

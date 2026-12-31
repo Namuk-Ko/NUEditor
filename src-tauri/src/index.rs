@@ -11,6 +11,7 @@
 //! scanned again from start to end the way cells are read.
 
 use memchr::{memchr, memchr2, memchr2_iter, memchr_iter};
+use crate::parse::Delim;
 use rayon::prelude::*;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -30,12 +31,12 @@ struct ChunkScan {
 }
 
 /// Scans `data[range]`; the bytes around it tell whether its quotes are stray.
-fn scan_chunk(data: &[u8], first: usize, range: Range<usize>, quote_aware: bool, delim: &[u8]) -> ChunkScan {
+fn scan_chunk(data: &[u8], first: usize, range: Range<usize>, quote_aware: bool, delim: &Delim) -> ChunkScan {
     let (chunk, base) = (&data[range.clone()], range.start as u64);
-    let opens = |p: usize| p == first || matches!(data[p - 1], b'\n' | b'"') || data[first..p].ends_with(delim);
+    let opens = |p: usize| p == first || matches!(data[p - 1], b'\n' | b'"') || delim.ends(&data[first..p]);
     let closes = |p: usize| match data.get(p + 1) {
         None | Some(b'\n' | b'\r' | b'"') => true,
-        Some(_) => data[p + 1..].starts_with(delim),
+        Some(_) => data[p + 1..].starts_with(delim.bytes()),
     };
     let mut stray = [false; 2];
     let mut even = Vec::new();
@@ -62,7 +63,7 @@ fn scan_chunk(data: &[u8], first: usize, range: Range<usize>, quote_aware: bool,
 
 /// Record starts of a file with stray quotes: a quote only opens a field at its
 /// start, as in `parse`. Returns `None` if `cancel` was set.
-fn scan_fields(data: &[u8], first: usize, delim: &[u8], progress: &AtomicU64, cancel: &AtomicBool) -> Option<RecordIndex> {
+fn scan_fields(data: &[u8], first: usize, delim: &Delim, progress: &AtomicU64, cancel: &AtomicBool) -> Option<RecordIndex> {
     let mut starts = vec![first as u64];
     let mut merged = false;
     let mut told = first;
@@ -84,7 +85,7 @@ fn scan_fields(data: &[u8], first: usize, delim: &[u8], progress: &AtomicU64, ca
             continue;
         }
         let start = starts[starts.len() - 1] as usize;
-        if p != start && !data[start..p].ends_with(delim) {
+        if p != start && !delim.ends(&data[start..p]) {
             continue;
         }
         loop {
@@ -99,7 +100,7 @@ fn scan_fields(data: &[u8], first: usize, delim: &[u8], progress: &AtomicU64, ca
         }
         // Text after a field of several lines: its first quote was hardly meant
         // to open one.
-        let ends = matches!(data.get(at), None | Some(b'\n' | b'\r')) || data[at..].starts_with(delim);
+        let ends = matches!(data.get(at), None | Some(b'\n' | b'\r')) || data[at..].starts_with(delim.bytes());
         merged |= !ends && memchr(b'\n', &data[p..at]).is_some();
     }
     Some(RecordIndex { starts, unbalanced_quotes: merged })
@@ -121,7 +122,7 @@ pub fn build_record_starts(
     data: &[u8],
     first: usize,
     quote_aware: bool,
-    delim: &[u8],
+    delim: &Delim,
     progress: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Option<RecordIndex> {
@@ -175,9 +176,10 @@ pub fn build_record_starts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parse;
 
     fn build(data: &[u8], first: usize, quote_aware: bool) -> RecordIndex {
-        build_record_starts(data, first, quote_aware, b",", &AtomicU64::new(0), &AtomicBool::new(false))
+        build_record_starts(data, first, quote_aware, &Delim::new(b",", false), &AtomicU64::new(0), &AtomicBool::new(false))
             .unwrap()
     }
 
@@ -202,39 +204,44 @@ mod tests {
         assert!(!build(b"1,\"a\"b\n2,x\n", 0, true).unbalanced_quotes);
     }
 
-    /// Splits like `parse` does, byte by byte.
-    fn slow_starts(data: &[u8]) -> Vec<u64> {
-        let (mut starts, mut field, mut quoted) = (vec![0], 0, false);
-        let mut i = 0;
-        while i < data.len() {
-            match data[i] {
-                b'"' if quoted && data.get(i + 1) == Some(&b'"') => i += 1,
-                b'"' if quoted => quoted = false,
-                b'"' if i == field => quoted = true,
-                b',' if !quoted => field = i + 1,
-                b'\n' if !quoted => {
-                    field = i + 1;
-                    starts.push(field as u64);
-                }
-                _ => {}
+    /// Row starts by the parser alone: a line end inside a cell is one that a
+    /// quote still holds open there.
+    fn slow_starts(data: &[u8], delim: &Delim) -> Vec<u64> {
+        let mut starts = vec![0];
+        for p in memchr_iter(b'\n', data) {
+            let row = &data[starts[starts.len() - 1]..p];
+            let (s, e) = parse::spans(row, delim, true).last().unwrap();
+            if parse::is_closed(&row[s..e]) && p + 1 < data.len() {
+                starts.push(p + 1);
             }
-            i += 1;
         }
-        starts.retain(|&s| (s as usize) < data.len());
-        starts
+        starts.into_iter().map(|s| s as u64).collect()
     }
 
     #[test]
     fn any_mix_of_quotes_splits_like_the_parser() {
         let mut seed = 7u64;
-        for _ in 0..200_000 {
-            let data: Vec<u8> = (0..12)
-                .map(|_| {
-                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    b"a,\"\"\n"[(seed >> 40) as usize % 5]
-                })
-                .collect();
-            assert_eq!(starts(&data, true), slow_starts(&data), "{:?}", String::from_utf8_lossy(&data));
+        // Each with pieces that could be taken for the delimiter. In CP949 0xB0
+        // 0x41 is one character, and so is 0xA2 0xD2.
+        type Case = (&'static [u8], bool, &'static [&'static [u8]]);
+        let cases: [Case; 4] = [
+            (b",", false, &[b"a", b",", b"\"", b"\"", b"\n"]),
+            (b"||", false, &[b"a", b"|", b"||", b"\"", b"\"", b"\n"]),
+            (b"A", true, &[b"\xb0A", b"A", b"a", b"\"", b"\"", b"\n"]),
+            (b"\xa2\xd2", true, &[b"\xb0\xa2", b"\xd2\xb0", b"\xa2\xd2", b"\"", b"\"", b"\n"]),
+        ];
+        for (delim, cp949, pieces) in cases {
+            let delim = Delim::new(delim, cp949);
+            for _ in 0..100_000 {
+                let data: Vec<u8> = (0..12)
+                    .flat_map(|_| {
+                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        pieces[(seed >> 40) as usize % pieces.len()].to_vec()
+                    })
+                    .collect();
+                let got = build_record_starts(&data, 0, true, &delim, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+                assert_eq!(got.starts, slow_starts(&data, &delim), "{:?}", String::from_utf8_lossy(&data));
+            }
         }
     }
 
@@ -250,7 +257,7 @@ mod tests {
 
     #[test]
     fn cancelled_build_returns_none() {
-        let got = build_record_starts(b"a\nb", 0, true, b",", &AtomicU64::new(0), &AtomicBool::new(true));
+        let got = build_record_starts(b"a\nb", 0, true, &Delim::new(b",", false), &AtomicU64::new(0), &AtomicBool::new(true));
         assert!(got.is_none());
     }
 
@@ -307,7 +314,7 @@ mod tests {
     #[test]
     fn progress_reaches_body_length() {
         let progress = AtomicU64::new(0);
-        build_record_starts(b"abc\ndef", 0, true, b",", &progress, &AtomicBool::new(false));
+        build_record_starts(b"abc\ndef", 0, true, &Delim::new(b",", false), &progress, &AtomicBool::new(false));
         assert_eq!(progress.load(Ordering::Relaxed), 7);
     }
 }
