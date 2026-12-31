@@ -476,7 +476,8 @@ body.resizing-rows, body.resizing-rows * { cursor: row-resize !important; user-s
 .save-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 #save-ok, #r-ok { border-color: var(--accent); }
 .save-dialog input[type="text"] { display: block; width: 100%; margin-top: 4px; box-sizing: border-box; }
-.r-checks { display: flex; gap: 16px; margin-top: 14px; }
+.r-checks { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 14px; }
+.r-checks .check { white-space: nowrap; }
 #r-view-row { display: block; margin-top: 10px; }
 #join-dialog { width: 480px; max-height: calc(100vh - 32px); box-sizing: border-box; overflow-y: auto; }
 /* The buttons stay in sight when the window is too low for the dialog. */

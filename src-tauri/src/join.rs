@@ -36,8 +36,10 @@ pub struct Spec {
     /// Join only the first of several rows with the same key.
     pub first_only: bool,
     pub match_case: bool,
-    /// `007` is the number 7.
+    /// `007` is `7`.
     pub ignore_zeros: bool,
+    /// `1.0` and `1.00` are the same number. Off, as they can be codes too.
+    pub numbers: bool,
 }
 
 /// A right column that goes into the result.
@@ -395,9 +397,13 @@ fn push_part(enc: &'static Encoding, value: &[u8], spec: &Spec, out: &mut Vec<u8
     if trimmed.is_empty() {
         return false;
     }
-    if let Some(digits) = number(trimmed, spec.ignore_zeros) {
+    if let Some(digits) = number(trimmed, spec.ignore_zeros).filter(|_| spec.numbers) {
         out.push(b'n');
         out.extend_from_slice(digits.as_bytes());
+    } else if spec.ignore_zeros && text.bytes().all(|b| b.is_ascii_digit()) {
+        out.push(b't');
+        let digits = text.trim_start_matches('0');
+        out.extend_from_slice(if digits.is_empty() { "0" } else { digits }.as_bytes());
     } else {
         out.push(b't');
         if spec.match_case {
@@ -511,6 +517,7 @@ mod tests {
             first_only: false,
             match_case: true,
             ignore_zeros: false,
+            numbers: false,
         }
     }
 
@@ -530,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_compare_like_a_filter_does() {
+    fn keys_are_text_unless_told_otherwise() {
         let same = |a: &str, b: &str, change: fn(&mut Spec)| {
             let mut s = spec(&[(0, 0)], &[0]);
             change(&mut s);
@@ -540,7 +547,18 @@ mod tests {
             };
             part(a).is_some() && part(a) == part(b)
         };
-        let plain = |a, b| same(a, b, |_| ());
+        let text = |a, b| same(a, b, |_| ());
+        for (a, b) in [("1.1", "1.10"), ("1", "1.0"), ("1,000", "1000"), (" 5", "5"), ("001", "1"), ("a", "A")] {
+            assert!(text(a, a) && !text(a, b), "{a} {b}");
+        }
+        let zeros = |a, b| same(a, b, |s| s.ignore_zeros = true);
+        for (a, b) in [("001", "1"), ("000", "0"), ("0010", "10")] {
+            assert!(zeros(a, b), "{a} {b}");
+        }
+        for (a, b) in [("00A", "A"), ("000", "1"), ("01.1", "1.10"), ("1.0", "1")] {
+            assert!(!zeros(a, b), "{a} {b}");
+        }
+        let plain = |a, b| same(a, b, |s| s.numbers = true);
         for (a, b) in [("1", "1.0"), ("1,000", "1000"), (" 5", "5"), ("-0", "0"), ("가", "가"), ("9007199254740993", "9007199254740993.0"), ("+.50", "0.5"), ("-1", "-1.00")] {
             assert!(plain(a, b), "{a} {b}");
         }
@@ -550,7 +568,7 @@ mod tests {
         ] {
             assert!(!plain(a, b), "{a} {b}");
         }
-        let zeros = |a, b| same(a, b, |s| s.ignore_zeros = true);
+        let zeros = |a, b| same(a, b, |s| (s.numbers, s.ignore_zeros) = (true, true));
         for (a, b) in [("001", "1"), ("000", "0"), ("00.5", "0.5"), ("0010", "10.0")] {
             assert!(zeros(a, b), "{a} {b}");
         }
