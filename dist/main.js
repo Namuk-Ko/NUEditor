@@ -123,6 +123,8 @@ function paintButtons() {
   $("btn-undo").disabled = state.applying || state.edits.undo === 0;
   $("btn-redo").disabled = state.applying || state.edits.redo === 0;
   $("opt-header").disabled = state.applying;
+  // How to read a file is chosen for the open one.
+  for (const id of ["opt-quote", "opt-delim", "opt-enc"]) $(id).disabled = state.path === null;
   paintPending();
 }
 

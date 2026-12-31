@@ -58,7 +58,7 @@ button, select, input[type="search"], input[type="number"], #delim-custom, #save
 
 button, select { cursor: pointer; }
 button:hover { border-color: var(--accent); }
-button:disabled { opacity: 0.5; cursor: default; }
+button:disabled, select:disabled { opacity: 0.5; cursor: default; }
 input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
 #goto { width: 160px; margin-right: 4px; }
 
