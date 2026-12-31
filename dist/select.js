@@ -37,6 +37,19 @@ function selectColumn(c) {
   scheduleRender();
 }
 
+// Widens the selection to its columns or rows as a whole.
+function selectWhole(kind) {
+  const sel = selection();
+  if (!sel || sel.kind === kind || sel.to < sel.from) return;
+  if (kind === "cols") {
+    selectColumn(sel.cols[0]);
+    if (sel.cols.length > 1) extend(-1, sel.cols.at(-1));
+  } else {
+    select(sel.from, -1);
+    if (sel.to > sel.from) extend(sel.to, -1);
+  }
+}
+
 function selectAll() {
   const { shown } = state.lay;
   if (shown.length === 0) return;
@@ -64,10 +77,16 @@ function navigate(e) {
   const g = geometry();
   const page = Math.max(1, Math.floor(g.viewH / ROW_H) - 1);
   const sel = e.shiftKey ? selection() : null;
-  const from = (sel && state.ext) || { d: state.selected, c: sel?.kind === "cols" ? state.selCol : state.activeCol };
+  const from = (sel && state.ext) || { d: state.selected, c: state.selCol >= 0 ? state.selCol : state.activeCol };
   let d = from.d >= 0 ? from.d : g.frozenRows + g.first;
   let pos = shown.indexOf(from.c);
   const mod = e.ctrlKey || e.metaKey;
+  if (from.d < 0 && !sel && !mod && e.key.startsWith("Arrow")) {
+    // Nothing is selected yet, or a column: starts at the top.
+    select(d, pos >= 0 ? from.c : shown[0] ?? -1);
+    scrollToRow(d);
+    return true;
+  }
   switch (e.key) {
     case "ArrowDown": d += mod ? n : 1; break;
     case "ArrowUp": d -= mod ? n : 1; break;

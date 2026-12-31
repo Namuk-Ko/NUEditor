@@ -209,7 +209,7 @@ function paintJoin() {
   rows.forEach((row) => { row.lastChild.style.visibility = rows.length > 1 ? "" : "hidden"; });
   const boxes = takeBoxes();
   $("j-all").checked = boxes.length > 0 && boxes.every((b) => b.checked);
-  for (const el of joinDialog.querySelectorAll("select, input, button")) el.disabled = j.busy !== null;
+  lockControls(joinDialog, joinDialog.querySelectorAll("select, input, button"), j.busy !== null);
   $("j-cancel").disabled = j.busy === "native";
   $("j-add-key").disabled ||= rows.length >= MAX_KEYS;
   const info = j.count && j.count.info;

@@ -84,7 +84,8 @@ input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
   border-color: transparent;
 }
 .icon-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-2); border-color: transparent; }
-button:focus-visible { outline: 1px solid var(--accent); }
+button:focus-visible, select:focus-visible { outline: 1px solid var(--accent); }
+.viewport:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .icon-btn:disabled { opacity: 0.35; }
 
 /* An input with its on/off choices inside. */
@@ -264,7 +265,8 @@ mark.f { background: #7fb5ff; }
   border-radius: 4px;
   background: transparent;
 }
-.menu .item:hover:not(:disabled) { background: var(--accent-soft); }
+.menu { outline: none; }
+.menu .item:hover:not(:disabled), .menu .item:focus { background: var(--accent-soft); }
 .menu .item .hint { color: var(--text-muted); font-size: 12px; }
 .menu .sep { height: 1px; margin: 4px 6px; background: var(--border); }
 

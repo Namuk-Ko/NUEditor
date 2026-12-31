@@ -35,7 +35,7 @@ async function openReplaceDialog() {
   if (t.view) $("r-view-count").textContent = rowsText(t.view.count);
   resetCount();
   replaceDialog.showModal();
-  ($("r-find").value ? $("r-with") : $("r-find")).focus();
+  $("r-find").select();
 }
 
 function readSpec() {
@@ -55,7 +55,7 @@ function resetCount(note = "", isError = false) {
 
 function lockReplace(locked) {
   rBusy = locked;
-  for (const el of replaceDialog.querySelectorAll("select, input, #r-ok")) el.disabled = locked;
+  lockControls(replaceDialog, replaceDialog.querySelectorAll("select, input, #r-ok"), locked);
 }
 
 async function countChanges() {
@@ -206,6 +206,11 @@ function confirmDiscard(text, ok = "discard") {
     d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true });
   });
 }
+
+// A held Enter counts, but does not go on to replace what nobody has read yet.
+replaceDialog.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.repeat) { e.preventDefault(); e.stopPropagation(); }
+}, true);
 
 $("discard-ok").addEventListener("click", () => $("discard-dialog").close("ok"));
 $("discard-cancel").addEventListener("click", () => $("discard-dialog").close(""));

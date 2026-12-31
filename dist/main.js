@@ -226,6 +226,21 @@ async function closeTab(t) {
 
 const openDialog = () => ["save-dialog", "replace-dialog", "join-dialog", "column-dialog", "discard-dialog"].map($).find((d) => d.open);
 
+// Locks controls of a dialog while it works. A locked control loses the focus,
+// and gets it back when they are free again.
+const unfocused = new WeakMap();
+function lockControls(dialog, controls, locked) {
+  const { activeElement } = document;
+  for (const el of controls) el.disabled = locked;
+  if (locked) {
+    if ([...controls].includes(activeElement)) unfocused.set(dialog, activeElement);
+    return;
+  }
+  const el = unfocused.get(dialog);
+  unfocused.delete(dialog);
+  if (el && dialog.open && [el, dialog, document.body].includes(document.activeElement)) el.focus();
+}
+
 // Opens files in new tabs, one after another so they keep their order. A file
 // that is open already is shown instead.
 let openingFiles = Promise.resolve();
@@ -540,6 +555,7 @@ async function gotoRow() {
   setMessage("");
   select(d, -1);
   scrollToRow(d);
+  if (document.activeElement === $("goto")) focusGrid();
 }
 
 // ---------- filter / sort ----------
@@ -754,7 +770,7 @@ function onEnter(id, action) {
 }
 
 onEnter("search", (e) => findNext(e.shiftKey));
-onEnter("goto", gotoRow);
+onEnter("goto", (e) => { e.stopPropagation(); gotoRow(); }); // the grid would take the key too
 onEnter("delim-custom", typeDelimiter);
 // Matches in visible cells are highlighted while typing.
 $("search").addEventListener("input", scheduleRender);
@@ -864,6 +880,8 @@ window.addEventListener("keydown", (e) => {
       state.again = false;
       invoke("cancel_view", { tab: state.id }).catch(() => {});
     }
+    // Back from the boxes above the grid, which keep their text.
+    else if (!e.isComposing && e.keyCode !== 229 && document.activeElement.matches("#search, #goto, .f-value")) { e.preventDefault(); focusGrid(); }
     return;
   }
   if (mod && key === "o") { e.preventDefault(); pickAndOpen(); }
@@ -880,6 +898,8 @@ window.addEventListener("keydown", (e) => {
     activate(tabs[(i + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
   }
   else if (e.key === "F2") { e.preventDefault(); startCell(); }
+  else if (onGrid() && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) { e.preventDefault(); openMenu(); }
+  else if (onGrid() && e.key === " " && mod !== e.shiftKey && selection()) { e.preventDefault(); selectWhole(mod ? "cols" : "rows"); focusGrid(); }
   else if (e.key === "F3") { e.preventDefault(); findNext(e.shiftKey); }
   else if (typing()) { /* leave keys to the focused field */ }
   else if (mod && (key === "y" || (key === "z" && e.shiftKey))) { e.preventDefault(); undoReplace(true); }
