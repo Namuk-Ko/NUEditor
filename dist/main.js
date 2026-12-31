@@ -611,6 +611,9 @@ async function applyView(what, prevSort = state.sort, t = state, message = "") {
     const typed = typedFilter(t);
     if (typed && typed.conditions.some((c) => !TEXT_OPS.includes(c.op) && c.col === "")) {
       setMessage(errorText("choose a column to compare"), true, t);
+      // A sort given up for these conditions is not shown either.
+      t.sort = prevSort;
+      if (t === state) render();
       return;
     }
     t.applied = typed;
@@ -709,6 +712,7 @@ async function clearView(t, message) {
   if (t === state) {
     hideMenu();
     viewport.scrollTop = 0;
+    paintPending();
     render();
   }
 }
@@ -852,7 +856,10 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (!menu.hidden) hideMenu();
     else if (document.activeElement === $("delim-custom")) $("delim-custom").blur();
-    else if (state.applying) invoke("cancel_view", { tab: state.id }).catch(() => {});
+    else if (state.applying) {
+      state.again = false;
+      invoke("cancel_view", { tab: state.id }).catch(() => {});
+    }
     return;
   }
   if (mod && key === "o") { e.preventDefault(); pickAndOpen(); }

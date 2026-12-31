@@ -160,7 +160,7 @@ function removeCondition(i) {
 
 // Back to one condition without a value.
 function resetFilters() {
-  state.filters = [{ ...state.filters[0], value: "" }];
+  state.filters = [{ ...state.filters[0], op: "contains", value: "" }];
   state.filterAny = false;
   state.filterCur = 0;
   paintFilters();
