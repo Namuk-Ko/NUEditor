@@ -152,7 +152,7 @@ function endCell(keep) {
     focusGrid();
   }
   scheduleRender(); // the cell showed what was typed
-  if (keep && (e.over ? e.refused || (e.typed && text !== e.shown) : e.full !== null && text !== sameBreaks(e.full))) {
+  if (keep && (e.over ? e.refused || e.typed : e.full !== null && text !== sameBreaks(e.full))) {
     cellSaved = saveCell(e, text, cellSaved);
     return;
   }
@@ -379,7 +379,10 @@ let filling = null; // the tab whose cells are being written, which Escape stops
 // where there are fewer values than cells.
 async function fillCells({ from, count, cols, values, select: marked }, done) {
   const t = state;
-  const { view } = t;
+  const { view, selected, activeCol, selCol, ext } = t;
+  // Another cell may be chosen or typed into meanwhile, or the filter be gone.
+  const canMark = () => marked && view === t.view && editing?.t !== t
+    && selected === t.selected && activeCol === t.activeCol && selCol === t.selCol && ext === t.ext;
   await changeDocument(t, async (current) => {
     filling = t;
     const timer = setInterval(async () => {
@@ -399,14 +402,13 @@ async function fillCells({ from, count, cols, values, select: marked }, done) {
     if (r.rows === 0) { filling = null; setMessage(tr("nothingChanged"), false, t); return; }
     takeEdit(t, r);
     resetCache(t);
-    // Another cell may be typed into by now, or the filter be gone.
-    const mark = marked && view === t.view && editing?.t !== t;
-    if (mark) Object.assign(t, { selected: from, activeCol: cols[0], selCol: -1, ext: { d: from + count - 1, c: cols.at(-1) } });
-    const { selected } = t;
-    if (selected >= 0) {
-      const now = await invoke("get_rows", { tab: t.id, start: selected + (t.view ? 0 : offset(t)), count: 1, view: t.view !== null }).catch(() => null);
+    // The selected row is read before the selection moves, so both stay the same row.
+    const d = canMark() ? from : t.selected;
+    if (d >= 0) {
+      const now = await invoke("get_rows", { tab: t.id, start: d + (t.view ? 0 : offset(t)), count: 1, view: t.view !== null }).catch(() => null);
       if (!current()) { filling = null; return; }
-      if (selected === t.selected && now?.ids.length) t.selRow = { id: now.ids[0], cells: now.rows[0] };
+      if (canMark()) Object.assign(t, { selected: from, activeCol: cols[0], selCol: -1, ext: { d: from + count - 1, c: cols.at(-1) } });
+      if (d === t.selected) t.selRow = now?.ids.length ? { id: now.ids[0], cells: now.rows[0] } : null;
     }
     filling = null;
     setMessage(done, false, t);

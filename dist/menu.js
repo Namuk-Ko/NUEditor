@@ -269,7 +269,7 @@ async function fullRow(d) {
 // the grid, make it out of date.
 let copyGen = 0;
 let copied = null; // what was copied last: { text, one }, `one` for a cell alone
-async function copyFrom(t, make, done) {
+async function copyFrom(t, make, done, one = true) {
   const gen = (copyGen = next());
   const { cacheGen } = t;
   setMessage(tr("copying"), false, t);
@@ -280,6 +280,7 @@ async function copyFrom(t, make, done) {
       if (t.msg === tr("copying")) setMessage("", false, t);
       return;
     }
+    copied = { text, one };
     await copyText(text);
     setMessage(done, false, t);
   } catch (e) {
@@ -302,11 +303,7 @@ async function copySelection({ wholeRows = false, names = false } = {}) {
   const count = sel.to - sel.from + 1;
   if (count === 0 && !names) return;
   if (sel.kind === "cells" && count === 1 && cols.length === 1 && !names) {
-    copyFrom(t, async () => {
-      const text = (await fullRow(sel.from))[cols[0]] ?? "";
-      copied = { text, one: true };
-      return text;
-    }, tr("cellCopied"));
+    copyFrom(t, async () => (await fullRow(sel.from))[cols[0]] ?? "", tr("cellCopied"));
     return;
   }
   const quote = (s) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
@@ -319,7 +316,6 @@ async function copySelection({ wholeRows = false, names = false } = {}) {
   copyFrom(t, async () => {
     const text = head + (await invoke("copy_cells", request));
     // A line break at the end stands for no row, so an empty last one needs two.
-    copied = { text: text.endsWith("\n") ? `${text}\n` : text, one: false };
-    return copied.text;
-  }, tr("rangeCopied", size));
+    return text.endsWith("\n") ? `${text}\n` : text;
+  }, tr("rangeCopied", size), false);
 }
