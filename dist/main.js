@@ -563,7 +563,7 @@ async function gotoRow() {
   setMessage("");
   select(d, -1);
   scrollToRow(d);
-  focusGrid();
+  if (document.activeElement === $("goto")) focusGrid();
 }
 
 // ---------- filter / sort ----------
@@ -889,7 +889,7 @@ window.addEventListener("keydown", (e) => {
       invoke("cancel_view", { tab: state.id }).catch(() => {});
     }
     // Back from the boxes above the grid, which keep their text.
-    else if (document.activeElement.matches("#search, #goto, .f-value")) { e.preventDefault(); focusGrid(); }
+    else if (!e.isComposing && e.keyCode !== 229 && document.activeElement.matches("#search, #goto, .f-value")) { e.preventDefault(); focusGrid(); }
     return;
   }
   if (mod && key === "o") { e.preventDefault(); pickAndOpen(); }

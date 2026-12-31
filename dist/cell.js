@@ -300,6 +300,7 @@ cellInput.addEventListener("compositionstart", () => {
 cellInput.addEventListener("copy", (e) => { if (onCell()) { e.preventDefault(); copySelection(); } });
 cellInput.addEventListener("cut", (e) => { if (onCell()) e.preventDefault(); });
 window.addEventListener("paste", (e) => {
+  if (menu.contains(document.activeElement)) hideMenu();
   if (!onGrid() || openDialog()) return;
   e.preventDefault();
   pasteCells(e.clipboardData.getData("text/plain"));
