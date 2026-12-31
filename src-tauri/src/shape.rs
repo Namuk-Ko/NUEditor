@@ -213,7 +213,7 @@ impl Order {
 /// Columns by their number in the file: those in `head`, then every one from
 /// `tail` on, as rows can have any number of cells. Added columns have numbers
 /// from `ADDED` on and are always in `head`.
-struct Layout {
+pub(crate) struct Layout {
     head: Vec<usize>,
     tail: usize,
 }
@@ -345,6 +345,18 @@ impl Columns {
     fn new(layouts: Vec<Arc<Layout>>) -> Self {
         let now = &layouts[layouts.len() - 1];
         Self { maps: layouts.iter().map(|old| old.map_to(now)).collect(), layouts }
+    }
+
+    /// These columns and then `layout`, which followed them before.
+    pub fn and(&self, layout: Arc<Layout>) -> Self {
+        let mut layouts = self.layouts.clone();
+        layouts.push(layout);
+        Self::new(layouts)
+    }
+
+    /// The columns in use.
+    pub fn last(&self) -> Arc<Layout> {
+        self.layouts[self.current()].clone()
     }
 
     /// The columns before the last change; None for those of the file.

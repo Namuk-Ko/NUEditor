@@ -304,7 +304,9 @@ function buildRow(d, top, cols, width, query, picked) {
       if (picked.many && within && picked.set.has(c)) cls += " picked";
       if (d === state.selected && c === state.activeCol) cls += " active";
       const cell = makeCell(cls, cellLeft(c), state.widths[c], "");
-      fillHighlighted(cell, row.cells[c] ?? "", query, c);
+      const typed = editing && editing.t === state && editing.d === d && editing.col === c && editing.selRow.id === row.id;
+      if (typed) cell.textContent = cellText(cellInput.value.slice(-2000));
+      else fillHighlighted(cell, row.cells[c] ?? "", query, c);
       cell.dataset.col = c;
       el.append(cell);
     }

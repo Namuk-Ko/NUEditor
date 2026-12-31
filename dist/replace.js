@@ -7,7 +7,7 @@ const replaceDialog = $("replace-dialog");
 let rTarget = null;  // the tab the dialog was opened for
 let rCounted = null; // { spec, view, header, info } once counted
 let rBusy = false;
-let undoing = false; // one undo at a time, as each takes the step before
+let undoing = null; // the tab whose document is being changed, one change at a time
 
 const rNote = (text, isError = false) => {
   $("r-note").textContent = text;
@@ -139,25 +139,27 @@ function afterEdit(t, message) {
   if (t === state) { hideMenu(); paintButtons(); refreshColumnSelect(); render(); }
 }
 
-async function undoReplace() {
+// Undoes the last change, or with `again` does the last one undone again.
+async function undoReplace(again = false) {
   if (!(await confirmCell())) return;
   const t = state;
-  if (t.edits.undo === 0 || t.applying || undoNeedsColumn(t)) return;
+  if ((again ? t.edits.redo : t.edits.undo) === 0) { setMessage(tr(again ? "nothingToRedo" : "err.nothingToUndo")); return; }
+  if (t.applying || (again ? redoNeedsColumn(t) : undoNeedsColumn(t))) return;
   await changeDocument(t, async (current) => {
-    const r = await invoke("undo", { tab: t.id });
+    const r = await invoke("undo", { tab: t.id, again });
     if (!current()) return;
-    const columns = r.shape === "columns" ? undoColumns(t) : 0;
+    const columns = r.shape !== "columns" ? 0 : again ? redoColumns(t, r) : undoColumns(t, r);
     takeEdit(t, r);
     // Applied after the change that is gone now, so other rows may belong in it.
     const outdated = t.view && t.edits.undo < t.view.undo;
     const row = r.row && rowNumber(r.row.id, t);
     if (r.row) {
-      const text = row > 0 ? tr("undoneRow", { row }) : tr("undone", { what: rowsText(1) });
+      const text = row > 0 ? tr(again ? "redoneRow" : "undoneRow", { row }) : tr(again ? "redone" : "undone", { what: rowsText(1) });
       showRow(t, r.row, text);
       if (outdated) applyView("refresh", t.sort, t, text);
       return;
     }
-    const message = tr("undone", { what: columns ? tr("columns", { n: columns }) : rowsText(r.rows) });
+    const message = tr(again ? "redone" : "undone", { what: columns ? tr("columns", { n: columns }) : rowsText(r.rows) });
     afterEdit(t, message);
     // The rows that came back have no place in the result shown.
     if (t.view && (r.shape === "rows" || outdated)) applyView("refresh", t.sort, t, message);
@@ -170,7 +172,10 @@ function closeReplaceDialog() {
 }
 
 $("btn-replace").addEventListener("click", openReplaceDialog);
-$("btn-undo").addEventListener("click", undoReplace);
+for (const [id, again] of [["btn-undo", false], ["btn-redo", true]]) {
+  $(id).addEventListener("mousedown", (e) => e.preventDefault()); // the grid keeps the keyboard
+  $(id).addEventListener("click", () => undoReplace(again));
+}
 $("r-ok").addEventListener("click", replaceOk);
 $("r-cancel").addEventListener("click", closeReplaceDialog);
 onEnter("r-find", replaceOk);

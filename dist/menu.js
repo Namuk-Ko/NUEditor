@@ -42,13 +42,14 @@ function hideMenu() {
 }
 
 window.addEventListener("mousedown", (e) => { if (!menu.hidden && !menu.contains(e.target)) hideMenu(); });
+menu.addEventListener("mousedown", (e) => e.preventDefault()); // the grid keeps the keyboard
 window.addEventListener("blur", hideMenu);
 viewport.addEventListener("scroll", hideMenu, { passive: true });
 
 // ---------- actions ----------
 
 function setSort(c, desc) {
-  if (state.totalRows === 0 || state.applying || undoing) return;
+  if (state.totalRows === 0 || state.applying || undoing === state) return;
   const prev = state.sort;
   state.sort = c === null ? null : { col: c, desc };
   applyView("sort", prev);
@@ -250,6 +251,7 @@ async function copyText(text) {
     ta.select();
     const done = document.execCommand("copy");
     ta.remove();
+    focusGrid();
     if (!done) throw "copy failed";
   }
 }
@@ -266,7 +268,8 @@ async function fullRow(d) {
 // Copies what `make` returns and says `done`. A later copy, or other rows in
 // the grid, make it out of date.
 let copyGen = 0;
-async function copyFrom(t, make, done) {
+let copied = null; // what was copied last: { text, one }, `one` for a cell alone
+async function copyFrom(t, make, done, one = true) {
   const gen = (copyGen = next());
   const { cacheGen } = t;
   setMessage(tr("copying"), false, t);
@@ -277,6 +280,7 @@ async function copyFrom(t, make, done) {
       if (t.msg === tr("copying")) setMessage("", false, t);
       return;
     }
+    copied = { text, one };
     await copyText(text);
     setMessage(done, false, t);
   } catch (e) {
@@ -309,5 +313,9 @@ async function copySelection({ wholeRows = false, names = false } = {}) {
     rest: wholeRows || isWholeRows(sel) ? t.widths.length : null,
   };
   const size = { rows: rowsText(count), columns: tr("columns", { n: cols.length }) };
-  copyFrom(t, async () => head + (await invoke("copy_cells", request)), tr("rangeCopied", size));
+  copyFrom(t, async () => {
+    const text = head + (await invoke("copy_cells", request));
+    // A line break at the end stands for no row, so an empty last one needs two.
+    return text.endsWith("\n") ? `${text}\n` : text;
+  }, tr("rangeCopied", size), false);
 }

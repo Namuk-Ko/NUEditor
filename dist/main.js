@@ -64,8 +64,9 @@ function blankTab() {
     msg: "",
     msgError: false,
     progress: 0,
-    edits: { undo: 0, dirty: false }, // changes that can be undone; unsaved changes
+    edits: { undo: 0, redo: 0, dirty: false }, // steps to undo and to do again; unsaved changes
     cuts: [],         // columns deleted or added, for undo; see shape.js
+    recuts: [],       // the same for steps undone, to do again
   };
 }
 
@@ -118,6 +119,7 @@ function paintButtons() {
   $("btn-apply").disabled = !ready; // works while applying, with the new conditions
   for (const id of ["btn-save", "btn-clear", "btn-replace", "btn-join"]) $(id).disabled = !ready || state.applying;
   $("btn-undo").disabled = state.applying || state.edits.undo === 0;
+  $("btn-redo").disabled = state.applying || state.edits.redo === 0;
   $("opt-header").disabled = state.applying;
   paintPending();
 }
@@ -170,7 +172,7 @@ function renderTabs() {
     close.addEventListener("click", (e) => { e.stopPropagation(); closeTab(t); });
     el.addEventListener("mousedown", (e) => {
       if (e.button === 1) { e.preventDefault(); closeTab(t); }
-      else if (e.button === 0 && !e.target.closest(".close")) activate(t);
+      else if (e.button === 0 && !e.target.closest(".close")) { e.preventDefault(); activate(t); } // keeps the focus
     });
     el.append(name, close);
     frag.append(el);
@@ -263,8 +265,9 @@ async function openPath(path, t = null) {
   clearSelection(t);
   // Kept until a file opens, as reopening twice in a row clears it only once.
   t.dropped ||= t.applied !== null || t.sort !== null;
-  t.edits = { undo: 0, dirty: false }; // the backend starts the file afresh
+  t.edits = { undo: 0, redo: 0, dirty: false }; // the backend starts the file afresh
   t.cuts = [];
+  t.recuts = [];
   t.told = null;
   Object.assign(t, {
     path, totalRows: 0, widths: [], order: [], hidden: new Set(), frozenThrough: -1, frozenRows: 0,
@@ -384,7 +387,7 @@ function getRow(src) {
 }
 
 async function fetchBlock(t, b) {
-  if (t.pending.has(b) || t.id === null || undoing) return;
+  if (t.pending.has(b) || t.id === null || undoing === t) return;
   const cacheGen = t.cacheGen;
   const inView = t.view !== null;
   t.pending.add(b);
@@ -596,7 +599,7 @@ function errorText(e) {
 // already applied, whatever the bar shows by now. "refresh" does the same after
 // rows came back, and then says `message`.
 async function applyView(what, prevSort = state.sort, t = state, message = "") {
-  if (t.totalRows === 0 || t.id === null || (undoing && what !== "refresh")) return;
+  if (t.totalRows === 0 || t.id === null || (undoing === t && what !== "refresh")) return;
   if (t.applying) {
     if (what !== "filter") return;
     // The conditions changed meanwhile, so the result under way is of no use.
@@ -718,7 +721,7 @@ async function clearView(t, message) {
 }
 
 function toggleSort(c) {
-  if (state.totalRows === 0 || state.applying || undoing) return;
+  if (state.totalRows === 0 || state.applying || undoing === state) return;
   const prev = state.sort;
   if (!prev || prev.col !== c) state.sort = { col: c, desc: false };
   else if (!prev.desc) state.sort = { col: c, desc: true };
@@ -758,7 +761,7 @@ $("search").addEventListener("input", scheduleRender);
 $("search-case").addEventListener("change", scheduleRender);
 $("search-regex").addEventListener("change", scheduleRender);
 $("opt-header").addEventListener("change", () => {
-  if (undoing) { $("opt-header").checked = state.headerOn; return; }
+  if (undoing === state) { $("opt-header").checked = state.headerOn; return; }
   state.headerOn = $("opt-header").checked;
   // Row numbers and column names depend on the header row; resetting the
   // cache also drops a find that was computed with the old offset.
@@ -842,7 +845,7 @@ function typeDelimiter() {
 viewport.addEventListener("scroll", scheduleRender, { passive: true });
 window.addEventListener("resize", scheduleRender);
 
-const typing = () => document.activeElement.matches("input:not([type=checkbox]), select, textarea");
+const typing = () => !onCell() && document.activeElement.matches("input:not([type=checkbox]), select, textarea");
 
 window.addEventListener("keydown", (e) => {
   // A dialog handles its own keys.
@@ -856,6 +859,7 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (!menu.hidden) hideMenu();
     else if (document.activeElement === $("delim-custom")) $("delim-custom").blur();
+    else if (filling) invoke("cancel_view", { tab: filling.id }).catch(() => {});
     else if (state.applying) {
       state.again = false;
       invoke("cancel_view", { tab: state.id }).catch(() => {});
@@ -875,13 +879,13 @@ window.addEventListener("keydown", (e) => {
     const i = tabs.indexOf(state);
     activate(tabs[(i + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
   }
-  else if (e.key === "F2") { e.preventDefault(); cellInput.focus(); }
+  else if (e.key === "F2") { e.preventDefault(); startCell(); }
   else if (e.key === "F3") { e.preventDefault(); findNext(e.shiftKey); }
   else if (typing()) { /* leave keys to the focused field */ }
-  else if (mod && (key === "y" || (key === "z" && e.shiftKey))) { e.preventDefault(); setMessage(tr("noRedo")); }
+  else if (mod && (key === "y" || (key === "z" && e.shiftKey))) { e.preventDefault(); undoReplace(true); }
   else if (mod && key === "z") { e.preventDefault(); undoReplace(); }
   // Ctrl+C copies the selection unless the user selected text to copy.
-  else if (mod && key === "c" && selection() && window.getSelection().isCollapsed) {
+  else if (mod && key === "c" && selection() && (onCell() || window.getSelection().isCollapsed)) {
     e.preventDefault();
     copySelection({ wholeRows: e.shiftKey });
   }
@@ -889,7 +893,9 @@ window.addEventListener("keydown", (e) => {
   else if (mod && key === "-") { e.preventDefault(); deleteSelected(); }
   // The key is "=" with Shift, and "+" on a number pad or other layouts.
   else if (mod && (key === "+" || (key === "=" && e.shiftKey))) { e.preventDefault(); addSelected(); }
-  else if (state.path && navigate(e)) { e.preventDefault(); viewport.focus(); }
+  else if (onGrid() && state.selected >= 0 && nextCell(e, false)) { e.preventDefault(); moveCell(...nextCell(e, false)); focusGrid(); }
+  else if (onGrid() && e.key === "Delete" && !mod && !e.shiftKey && selection()) { e.preventDefault(); clearCells(); }
+  else if (state.path && navigate(e)) { e.preventDefault(); focusGrid(); }
 });
 
 listen("files-given", openGiven).then(openGiven); // some came before the page did

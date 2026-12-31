@@ -55,12 +55,13 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Sort numbers as numbers and text as text (values like `1,500` count as numbers)
 
 **Changing data**
-- Edit a single cell in the box above the grid (you can change its height)
+- Select a cell and type to change it. Longer text is edited in the box above the grid (you can change its height)
+- Clear several cells, or paste a block copied from Excel
 - Replace text in every column or one, in the whole file or only in the filtered rows
 - See how many places will change before replacing, and use regular expression groups (`(\d+)-(\d+)` to `$2-$1`)
 - Add empty rows, or a column with a name
 - Delete the selected rows or columns, for example everything a filter found, or every column you do not need
-- Undo changes. The original file is never changed: save the result as a new file, and you are asked before unsaved changes are discarded
+- Undo and redo changes. The original file is never changed: save the result as a new file, and you are asked before unsaved changes are discarded
 - Get asked to reopen a file that another program changed while it was open
 
 **Join**
@@ -86,10 +87,14 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+S | Save as a new file |
 | Ctrl+H | Replace |
 | Ctrl+J | Join |
-| F2, double-click a cell | Edit the cell (Enter confirms, Shift+Enter adds a line, Esc cancels) |
+| Type on a cell | Replace its value |
+| F2, double-click a cell | Edit its value (Shift+Enter adds a line, Esc cancels) |
+| Enter, Tab | Confirm and go to the cell below or on the right (with Shift, the other way; while editing, only Tab) |
+| Delete | Clear the selected cells |
 | Ctrl+Shift+= | Add rows above the selected ones, or a column left of the selected one |
 | Ctrl+- | Delete the selected rows or columns |
 | Ctrl+Z | Undo the last change |
+| Ctrl+Y, Ctrl+Shift+Z | Redo what was undone |
 | Ctrl+F | Go to the search box |
 | F3, Shift+F3 | Find next, find previous |
 | Ctrl+L | Go to the filter box |
@@ -98,10 +103,11 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+A | Select everything |
 | Ctrl+C | Copy the selected cells |
 | Ctrl+Shift+C | Copy the whole selected rows |
+| Ctrl+V | Paste from the selected cell on |
 | Ctrl+Home, Ctrl+End | First row, last row |
 | Ctrl+Tab | Next tab |
 | Ctrl+W | Close the tab |
-| Esc | Cancel a running filter, sort or count |
+| Esc | Cancel a running filter, sort, count, clearing or pasting |
 
 ## Speed
 

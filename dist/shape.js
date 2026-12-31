@@ -8,7 +8,7 @@ async function changeDocument(t, run) {
   // A cell that was just opened again would be written by its old number.
   if (t.id === null || undoing || rBusy || editing) return;
   if (t.applying) { setMessage(tr("editWhileApplying"), true, t); return; }
-  undoing = true;
+  undoing = t;
   hideMenu();
   // Rows still loading would come with other columns than the page has.
   t.cacheGen = next();
@@ -20,7 +20,8 @@ async function changeDocument(t, run) {
     } catch (e) {
       if (gen === t.gen) setMessage(errorText(e), true, t);
     } finally {
-      undoing = false;
+      undoing = null;
+      if (state.selected >= 0 && !state.selRow && !editing) paintCell();
       scheduleRender(); // reads the rows that were held back
     }
     return true;
@@ -39,7 +40,8 @@ async function settled() {
 
 // Takes over what the backend says about the document after a change.
 function takeEdit(t, r) {
-  t.edits = { undo: r.undo, dirty: r.dirty };
+  t.edits = { undo: r.undo, redo: r.redo, dirty: r.dirty };
+  if (r.redo === 0) t.recuts = [];
   t.totalRows = r.total;
   t.header = r.first;
   if (t.view && r.shown !== null) t.view.count = r.shown;
@@ -226,10 +228,32 @@ function undoNeedsColumn(t) {
   return last?.added !== undefined && last.undo === t.edits.undo && isUsed([last.added]);
 }
 
+// The same for the next step to do again, if that takes out columns.
+function redoNeedsColumn(t) {
+  const last = t.recuts.at(-1);
+  return last?.cols !== undefined && last.redo === t.edits.redo && isUsed(last.cols);
+}
+
+// Does the last deletion or addition of columns again; returns how many.
+function redoColumns(t, r) {
+  const { cols, added, place, width } = t.recuts.pop();
+  if (cols) { cutColumns(t, cols); return cols.length; }
+  renumberColumns(t, (c) => (c >= added ? c + 1 : c));
+  t.widths[added] = width;
+  t.order.splice(place, 0, added);
+  layout(t);
+  t.cuts.push({ added, undo: r.undo });
+  return 1;
+}
+
 // Undoes the last deletion or addition of columns; returns how many.
-function undoColumns(t) {
-  const { added } = t.cuts.at(-1);
-  if (added === undefined) return pasteColumns(t);
+function undoColumns(t, r) {
+  const { added, cols } = t.cuts.at(-1);
+  if (added === undefined) {
+    t.recuts.push({ cols, redo: r.redo });
+    return pasteColumns(t);
+  }
+  t.recuts.push({ added, place: t.order.indexOf(added), width: t.widths[added], redo: r.redo });
   t.cuts.pop();
   renumberColumns(t, (c) => (c === added ? -1 : c > added ? c - 1 : c));
   layout(t);
