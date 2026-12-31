@@ -173,6 +173,7 @@ function columnsWith(c) {
 function hideColumns(cols) {
   if (cols.length >= state.lay.shown.length) return;
   cols.forEach((c) => state.hidden.add(c));
+  paintStatus();
   if (cols.includes(state.selCol)) state.selCol = -1;
   if (cols.includes(state.activeCol)) state.activeCol = -1;
   state.ext = null;
@@ -183,6 +184,7 @@ function hideColumns(cols) {
 
 function showAllColumns() {
   state.hidden.clear();
+  paintStatus();
   state.ext = null;
   layout();
   paintCell();

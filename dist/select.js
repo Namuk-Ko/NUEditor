@@ -23,12 +23,13 @@ const isWholeRows = (sel) => sel.kind !== "cells" && sel.cols.length === state.l
 
 // `row` can be passed when the caller has it and the cache may not.
 function select(d, col, row = d >= 0 ? getRow(source(d)) : null) {
-  Object.assign(state, { selected: d, selRow: row, activeCol: col, selCol: -1, ext: null });
+  Object.assign(state, { selected: d, selRow: row, activeCol: col, selCol: -1, ext: null, tabFrom: -1 });
   paintCell();
   scheduleRender();
 }
 
-// Header click: selects the whole column and makes it the filter target.
+// Header click: selects the whole column, and makes it the filter target while
+// the condition is still empty.
 function selectColumn(c) {
   clearSelection(state);
   state.selCol = c;

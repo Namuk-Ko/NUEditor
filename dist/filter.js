@@ -124,12 +124,13 @@ function readCondition(row) {
 // any cell, and must be applied as that.
 const readConditions = () => conditionRows().forEach(readCondition);
 
-// Whether a header click may choose the column of the condition last used. Of
-// several, one that is filled in keeps its column. A comparison is filled in
+// Whether a header click may choose the column of the condition last used. One
+// that is filled in keeps its column, as columns are also selected to sort,
+// hide or copy them. A comparison is filled in
 // once it has a column, as an empty value finds empty cells.
 function takesColumn() {
   const f = state.filters[state.filterCur];
-  return state.filters.length === 1 || (f.value === "" && (TEXT_OPS.includes(f.op) || f.col === ""));
+  return TEXT_OPS.includes(f.op) ? f.value === "" : f.col === "";
 }
 
 // Points the condition last used at column `c`.

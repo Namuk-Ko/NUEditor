@@ -36,6 +36,7 @@ function blankTab() {
     selected: -1,     // display row index
     selRow: null,     // { id, cells } of the selected row
     activeCol: -1,
+    tabFrom: -1,      // column where Tab was first pressed, see moveCell
     ext: null,        // { d, c } the other end of the selection, see select.js
     reveal: false,    // scroll to the selection when the tab is shown again
     findGen: 0,       // bumps with every search, so only the last one counts
@@ -96,7 +97,7 @@ function paintStatus() {
   el.classList.toggle("error", state.msgError);
   $("st-file").textContent = state.path || tr("noFile");
   $("st-file").title = state.path || "";
-  $("st-meta").textContent = metaText(state);
+  $("st-meta").textContent = $("st-meta").title = metaText(state);
   $("progress-bar").style.width = `${state.progress}%`;
 }
 
@@ -135,6 +136,7 @@ function metaText(t) {
   return tr("meta", {
     // Searching and sorting replace the message that told it.
     rows: t.view?.filtered ? tr("filteredRows", { rows: rowsText(t.view.count), total }) : total,
+    hidden: t.hidden.size > 0 ? ` | ${tr("hiddenColumns", { columns: tr("columns", { n: t.hidden.size }) })}` : "",
     size: formatBytes(t.size),
     enc: t.enc === "EUC-KR" ? "CP949" : t.enc,
     delim: delimiterName(t.delimUsed),
@@ -147,6 +149,7 @@ function clearSelection(t) {
   t.activeCol = -1;
   t.selCol = -1;
   t.ext = null;
+  t.tabFrom = -1;
   t.reveal = false;
   if (t === state) paintCell();
 }
@@ -539,7 +542,7 @@ async function findNext(backward = false) {
     setMessage(`${tr("found", { row })}${notes.length ? ` (${notes.join(", ")})` : ""}`, false, t);
     const found = rows[0] ? { id: ids[0], cells: rows[0] } : null;
     if (t !== state) {
-      Object.assign(t, { selected: d, activeCol: col, selCol: -1, ext: null, selRow: found, reveal: true });
+      Object.assign(t, { selected: d, activeCol: col, selCol: -1, ext: null, tabFrom: -1, selRow: found, reveal: true });
       return;
     }
     select(d, col, found);
@@ -548,6 +551,16 @@ async function findNext(backward = false) {
   } catch (e) {
     if (!stale()) setMessage(tr("searchError", { error: errorText(e) }), true, t);
   }
+}
+
+// Selects the cell at display row `d`, in column `c` or else the one used last,
+// and scrolls to it.
+function showCell(d, c = -1) {
+  const { shown } = state.lay;
+  const col = [c, state.activeCol, state.selCol].find((x) => shown.includes(x)) ?? visibleColumns().scrolling[0] ?? shown[0] ?? -1;
+  select(d, col);
+  scrollToRow(d);
+  scrollToColumn(col);
 }
 
 // Goes to the row with this number in the "#" column.
@@ -576,8 +589,7 @@ async function gotoRow() {
     }
   }
   setMessage("");
-  select(d, -1);
-  scrollToRow(d);
+  showCell(d);
   if (document.activeElement === $("goto")) focusGrid();
 }
 
