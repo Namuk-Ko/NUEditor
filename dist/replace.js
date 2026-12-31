@@ -207,6 +207,11 @@ function confirmDiscard(text, ok = "discard") {
   });
 }
 
+// A held Enter counts, but does not go on to replace what nobody has read yet.
+replaceDialog.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.repeat) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+
 $("discard-ok").addEventListener("click", () => $("discard-dialog").close("ok"));
 $("discard-cancel").addEventListener("click", () => $("discard-dialog").close(""));
 
