@@ -63,6 +63,11 @@ The app is not code-signed, so you will see a security warning the first time yo
 - Undo changes. The original file is never changed: save the result as a new file, and you are asked before unsaved changes are discarded
 - Get asked to reopen a file that another program changed while it was open
 
+**Join**
+- Add columns from another file where the keys match. Use several columns as the key, or treat `001` and `1` as the same
+- See how many rows match and how many the result will have before saving
+- Leave cells empty or leave the row out when nothing matches, and add all matches or only the first. The result is saved to a new file
+
 **Viewing and exporting**
 - Freeze rows and columns, and hide, reorder or resize columns
 - Select and copy cells, rows or columns, with the column names if you like. They paste into Excel cell by cell
@@ -80,6 +85,7 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+O | Open a file |
 | Ctrl+S | Save as a new file |
 | Ctrl+H | Replace |
+| Ctrl+J | Join |
 | F2, double-click a cell | Edit the cell (Enter confirms, Shift+Enter adds a line, Esc cancels) |
 | Ctrl+Shift+= | Add rows above the selected ones, or a column left of the selected one |
 | Ctrl+- | Delete the selected rows or columns |
@@ -106,6 +112,7 @@ On macOS, you can use Cmd instead of Ctrl.
 | Filter | 0.12 to 0.60 s | 0.03 to 0.08 s |
 | Sort | 1.27 to 3.41 s | 0.09 to 0.79 s |
 | Replace in 200,000 rows (count, then replace) | - | 0.27 to 0.32 s |
+| Join with a file of 670,000 rows and save | - | 2.1 s |
 
 Measured on a Ryzen 7 5800X3D with 64 GB of memory and an NVMe SSD. The files were already in the operating system's cache, so opening a file for the first time takes longer, depending on your disk.
 

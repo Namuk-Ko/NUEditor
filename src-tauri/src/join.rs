@@ -49,7 +49,7 @@ pub struct Take {
 }
 
 /// What a join gives, before it is written. Rows do not count headers.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Summary {
     pub left_rows: u64,
     /// Left rows with a match.
@@ -120,7 +120,7 @@ impl<'a, R: Fn(usize) -> usize + Sync> Join<'a, R> {
             return Err("nothing to join".into());
         }
         if right.row_count() >= NO_MATCH as usize {
-            return Err("file has too many rows".into());
+            return Err("the result has too many rows".into());
         }
         let go_on = || !cancel.load(Relaxed);
         let step = |i: usize| {
@@ -357,6 +357,20 @@ fn is_closed(raw: &[u8]) -> bool {
     false
 }
 
+/// The cells of the first row, and an empty name for each further cell that the
+/// longest row has. Far longer rows are not data, see `MAX_EXTRA_COLUMNS`.
+pub fn columns(doc: &Document) -> Vec<String> {
+    if doc.row_count() == 0 || !doc.can_copy(doc.id_at(0)) {
+        return Vec::new();
+    }
+    let mut names = doc.full_cells(doc.id_at(0));
+    let most = names.len() + MAX_EXTRA_COLUMNS;
+    let cells = |p| doc.cell_spans(&doc.full_record(doc.id_at(p))).take(most).count();
+    let longest = (0..doc.row_count()).into_par_iter().map(cells).max().unwrap_or(0);
+    names.resize(longest.max(names.len()), String::new());
+    names
+}
+
 /// Hash of the key in record `rec`, or None if a part of it is empty.
 fn key(doc: &Document, rec: &[u8], cols: &[usize], spec: &Spec) -> Option<Hash> {
     let mut parts = Vec::new();
@@ -585,6 +599,17 @@ mod tests {
         for (raw, closed) in [("a", true), ("\"a\"", true), ("\"a", false), ("\"a\"\"", false), ("\"", false), ("\"\"b", true)] {
             assert_eq!(is_closed(raw.as_bytes()), closed, "{raw}");
         }
+    }
+
+    #[test]
+    fn columns_beyond_the_first_row_are_listed() {
+        let d = Dir::new();
+        let long = "n".repeat(40_000);
+        let doc = d.doc("c", format!("{long},b\n1,2,3\n{}\n", ",".repeat(500)).as_bytes(), true);
+        let names = columns(&doc);
+        assert_eq!((names.len(), &names[1][..], &names[2][..]), (102, "b", ""));
+        assert_eq!(names[0], long);
+        assert!(columns(&d.doc("e", b"", true)).is_empty());
     }
 
     #[test]
