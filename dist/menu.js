@@ -250,6 +250,7 @@ async function copyText(text) {
     ta.select();
     const done = document.execCommand("copy");
     ta.remove();
+    focusGrid();
     if (!done) throw "copy failed";
   }
 }
@@ -266,6 +267,7 @@ async function fullRow(d) {
 // Copies what `make` returns and says `done`. A later copy, or other rows in
 // the grid, make it out of date.
 let copyGen = 0;
+let copiedCell = null; // the text of a cell copied alone; pasting it does not split it
 async function copyFrom(t, make, done) {
   const gen = (copyGen = next());
   const { cacheGen } = t;
@@ -299,7 +301,11 @@ async function copySelection({ wholeRows = false, names = false } = {}) {
   const count = sel.to - sel.from + 1;
   if (count === 0 && !names) return;
   if (sel.kind === "cells" && count === 1 && cols.length === 1 && !names) {
-    copyFrom(t, async () => (await fullRow(sel.from))[cols[0]] ?? "", tr("cellCopied"));
+    copyFrom(t, async () => {
+      const text = (await fullRow(sel.from))[cols[0]] ?? "";
+      copiedCell = sameBreaks(text);
+      return text;
+    }, tr("cellCopied"));
     return;
   }
   const quote = (s) => (/[\t\n\r"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);

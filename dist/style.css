@@ -420,6 +420,9 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 }
 .cell-grip:hover, .resizing-rows .cell-grip { background: var(--accent-soft); }
 body.resizing-rows, body.resizing-rows * { cursor: row-resize !important; user-select: none; }
+/* It holds the focus for the grid then, with its text marked to be typed over. */
+#cell-text:not(.editing) { caret-color: transparent; }
+#cell-text:not(.editing)::selection { color: inherit; background: transparent; }
 #cell-text.editing {
   background: var(--surface-2);
   box-shadow: 0 0 0 1px var(--accent), 0 6px 16px rgba(0, 0, 0, 0.4);

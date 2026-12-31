@@ -74,7 +74,10 @@ struct Pending {
 #[derive(Default)]
 struct EditState {
     undo: Vec<replace::Step>,
-    /// Memory the undo steps keep alive.
+    /// Steps undone since the last change, to do again.
+    redo: Vec<replace::Step>,
+    /// Memory the steps to undo keep alive. That of `redo` is not counted, as
+    /// the next change frees it.
     held: usize,
     /// Version of the changed rows written by the last save of the whole file.
     saved: Option<u64>,
@@ -609,8 +612,9 @@ struct PreviewInfo {
 struct EditInfo {
     /// Rows changed, or brought back by an undo.
     rows: usize,
-    /// Steps left to undo.
+    /// Steps left to undo, and to do again.
     undo: usize,
+    redo: usize,
     dirty: bool,
     /// The row as it is now, if only one was changed.
     row: Option<RowNow>,
@@ -636,6 +640,7 @@ fn edit_info(t: &Tab, e: &EditState, doc: &Document, rows: usize, one: Option<us
     EditInfo {
         rows,
         undo: e.undo.len(),
+        redo: e.redo.len(),
         dirty: e.dirty(doc),
         row: one.map(|id| RowNow { id, cells: cells(id) }),
         shape: "",
@@ -782,6 +787,7 @@ fn change(
     swap: Swap,
 ) -> Arc<Document> {
     e.pending = None;
+    e.redo.clear();
     e.held += replace::step_bytes(&step);
     e.undo.push(step);
     let doc = Arc::new(doc.with_edits(next));
@@ -912,13 +918,13 @@ async fn get_cell(tab: u32, row: usize, col: usize, state: State<'_, AppState>) 
     replace::cell_text(&doc, doc.id_at(row), col)
 }
 
-/// Puts `text` in one cell, which held `old`.
+/// Puts `text` in one cell, which held `old`, or anything without it.
 #[tauri::command]
 async fn set_cell(
     tab: u32,
     row: usize,
     col: usize,
-    old: String,
+    old: Option<String>,
     text: String,
     state: State<'_, AppState>,
 ) -> Result<EditInfo, String> {
@@ -930,12 +936,64 @@ async fn set_cell(
             return Err("row out of range".into());
         }
         let id = doc.id_at(row);
-        let rec = replace::set_cell(&doc, id, col, &old, &text)?;
+        let rec = replace::set_cell(&doc, id, col, old.as_deref(), &text)?;
+        if rec[..] == doc.full_record(id)[..] {
+            return Ok(edit_info(&t, &e, &doc, 0, Some(row)));
+        }
         if doc.edits().bytes + e.held + doc::entry_bytes(&rec) > MAX_EDIT_BYTES {
             return Err("too many changes to keep in memory".into());
         }
         let doc = change(&t, &mut e, &doc, replace::commit(doc.edits(), vec![(id, rec.into())], next_version()), Swap::None);
         Ok(edit_info(&t, &e, &doc, 1, Some(row)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Writes `values` over the cells of `cols` in rows `[start, start + count)`,
+/// as in `get_rows`, starting over where there are fewer values than cells.
+/// All of it is one step to undo; nothing changes if a cell cannot be written.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // each is a separate argument of the call from the UI
+async fn fill_cells(
+    tab: u32,
+    start: usize,
+    count: usize,
+    cols: Vec<usize>,
+    values: Vec<Vec<String>>,
+    view: bool,
+    state: State<'_, AppState>,
+) -> Result<EditInfo, String> {
+    let t = state.tab(tab)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let my = t.epoch.fetch_add(1, Relaxed) + 1;
+        let cancelled = || t.epoch.load(Relaxed) != my;
+        // Taken after the bump: a change published later stops this one.
+        let doc = t.doc()?;
+        let rows = view_rows(&t, view)?;
+        let total = rows.as_ref().map_or(doc.row_count(), |r| r.len());
+        if start.checked_add(count).is_none_or(|end| end > total) {
+            return Err("row out of range".into());
+        }
+        let f = replace::Fill::new(doc.enc, cols, &values)?;
+        let _reset = PhaseReset(&t.phase);
+        let budget = MAX_EDIT_BYTES.saturating_sub(doc.edits().bytes + lock(&t.edit).held);
+        t.done.store(0, Relaxed);
+        t.total.store(count as u64, Relaxed);
+        t.phase.store(PHASE_REPLACE, Relaxed);
+        let row_at = |i| rows.as_ref().map_or_else(|| doc.id_at(start + i), |r| r[start + i] as usize);
+        let changes = replace::fill(&doc, &f, count, row_at, budget, &t.done, &cancelled)?;
+        let mut e = lock(&t.edit);
+        if cancelled() {
+            return Err("cancelled".into());
+        }
+        let changed = changes.len();
+        let one = if let [(id, _)] = changes[..] { doc.pos_of(id) } else { None };
+        if changed == 0 {
+            return Ok(edit_info(&t, &e, &doc, 0, None));
+        }
+        let doc = change(&t, &mut e, &doc, replace::commit(doc.edits(), changes, next_version()), Swap::None);
+        Ok(edit_info(&t, &e, &doc, changed, one))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -955,26 +1013,35 @@ fn drop_count(tab: u32, state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// Undoes the last change.
+/// Undoes the last change, or with `again` does the last one undone again.
 #[tauri::command]
-async fn undo(tab: u32, state: State<'_, AppState>) -> Result<EditInfo, String> {
+async fn undo(tab: u32, again: bool, state: State<'_, AppState>) -> Result<EditInfo, String> {
     let t = state.tab(tab)?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut e = lock(&t.edit);
         let doc = t.doc()?;
-        let step = e.undo.pop().ok_or("nothing to undo")?;
-        e.held -= replace::step_bytes(&step);
+        let step = if again { e.redo.pop() } else { e.undo.pop() }.ok_or("nothing to undo")?;
+        if !again {
+            e.held -= replace::step_bytes(&step);
+        }
         e.pending = None;
         let (shape, swap) = match step.shape {
             replace::Reshape::None => ("", Swap::None),
             replace::Reshape::Rows(_) => ("rows", Swap::None),
-            replace::Reshape::Added(_) => ("added", Swap::Gone),
-            replace::Reshape::Columns => ("columns", Swap::None),
+            replace::Reshape::Out(_) => ("added", Swap::Gone),
+            replace::Reshape::Columns | replace::Reshape::Again(_) => ("columns", Swap::None),
         };
         let one = if let ("", [(id, _)]) = (shape, &step.rows[..]) { doc.pos_of(*id) } else { None };
         let changed = step.rows.len();
         let before = doc.row_count();
-        let doc = Arc::new(doc.with_edits(replace::undo(&doc, step, next_version())));
+        let (edits, back) = replace::turn(&doc, step, next_version());
+        if again {
+            e.held += replace::step_bytes(&back);
+            e.undo.push(back);
+        } else {
+            e.redo.push(back);
+        }
+        let doc = Arc::new(doc.with_edits(edits));
         publish(&t, doc.clone(), swap);
         let back = doc.row_count().abs_diff(before);
         Ok(EditInfo { shape, ..edit_info(&t, &e, &doc, changed.max(back), one) })
@@ -1357,6 +1424,7 @@ pub fn run() {
             replace,
             get_cell,
             set_cell,
+            fill_cells,
             delete_rows,
             delete_columns,
             add_rows,

@@ -116,7 +116,7 @@ viewport.addEventListener("mousedown", (e) => {
   const again = hit.d === state.selected && hit.col === state.activeCol && !state.ext;
   if (e.detail === 2 && again && hit.col >= 0 && !e.shiftKey) {
     e.preventDefault(); // or the grid would take the focus back
-    cellInput.focus();
+    startCell();
     return;
   }
   if (e.shiftKey && state.selected >= 0) {
