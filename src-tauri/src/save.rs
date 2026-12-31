@@ -67,6 +67,7 @@ struct Converter<'a> {
     /// The delimiter stays, so records can be copied as they are.
     copy: bool,
     text: Transcoder,
+    /// For rows without a line end of their own.
     eol: &'static [u8],
     replace: Option<(&'a Replacer, Option<usize>)>,
 }
@@ -80,6 +81,12 @@ impl Converter<'_> {
             _ => None,
         };
         let rec = &*replaced.map_or_else(|| self.doc.full_record(i), |c| c.rec.into());
+        // Rows keep the line ends they have. A row that was last in the file may
+        // have none, which only the last row can do without.
+        let eol = match self.doc.line_end(i) {
+            Some(own) if own.ends_with(b"\n") || last => own,
+            _ => self.eol,
+        };
         let mut joined = Vec::new();
         // A record with an unclosed quote is last in the file, but sorting can
         // move it up, where a plain copy would swallow the rows after it.
@@ -88,8 +95,8 @@ impl Converter<'_> {
                 && memchr::memchr(b'"', rec).is_some()
                 && self.doc.cell_spans(rec).last().is_some_and(|(s, e)| !parse::is_closed(&rec[s..e]))
         };
-        // A CR at the end of the last cell would become part of the line end.
-        let row = if self.copy && !rec.ends_with(b"\r") && (last || !unclosed()) {
+        // A CR at the end of the last cell would become part of another line end.
+        let row = if self.copy && (!rec.ends_with(b"\r") || eol == b"\r\n") && (last || !unclosed()) {
             rec
         } else {
             for (k, (s, e)) in self.doc.cell_spans(rec).enumerate() {
@@ -101,7 +108,8 @@ impl Converter<'_> {
             &joined
         };
         let clean = self.text.write(row, out);
-        out.extend_from_slice(self.eol);
+        // An empty row without a line end would be gone.
+        out.extend_from_slice(if row.is_empty() && eol.is_empty() { self.eol } else { eol });
         clean
     }
 }
@@ -420,6 +428,30 @@ mod tests {
                 assert_eq!(back.full_cells(i), doc.full_cells(2 - i), "{last}");
             }
         }
+    }
+
+    #[test]
+    fn line_ends_stay_as_they_are() {
+        let d = Dir::new();
+        let files: [&[u8]; 6] = [
+            b"a,b\r\n1,x\r\n2,y\n3,z", b"a,b\n1,\"p\r\nq\"\r\n2,y\r\n", b"a\r\r\n\r\n\nb\r", b"a\nb\n\n", b"a", b"1,\"p\nq\"\r\n",
+        ];
+        for bytes in files {
+            for quote_aware in [true, false] {
+                let doc = d.source(bytes, quote_aware);
+                d.save(&doc, ",", Target::Utf8, false).unwrap();
+                assert_eq!(String::from_utf8_lossy(&d.read()), String::from_utf8_lossy(bytes), "{quote_aware}");
+            }
+        }
+        let doc = d.source(b"h,i\n\"", true);
+        d.save(&doc, "\t", Target::Utf8, false).unwrap();
+        assert_eq!(d.read(), b"h\ti\n\n");
+        drop(doc); // Windows does not replace a file that is mapped
+        // The row without a line end gets one when it is not the last.
+        let doc = d.source(files[0], true);
+        let o = Options { delimiter: "\t", target: Target::Utf8, allow_lossy: false, replace: None };
+        save(&doc, &d.0.join("out"), 3, |i| [0, 3, 2][i], &o, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+        assert_eq!(d.read(), b"a\tb\r\n3\tz\r\n2\ty\n");
     }
 
     #[test]

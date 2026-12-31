@@ -260,7 +260,7 @@ impl<'a, R: Fn(usize) -> usize + Sync> Join<'a, R> {
                 } else {
                     clean &= self.write_right(right, &from_right, out);
                 }
-                out.extend_from_slice(eol);
+                out.extend_from_slice(self.left.line_end(left).filter(|own| own.ends_with(b"\n")).unwrap_or(eol));
                 if !clean {
                     lossy += 1;
                     first.get_or_insert(left as u64);

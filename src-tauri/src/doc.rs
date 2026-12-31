@@ -299,6 +299,15 @@ impl Document {
         parse::spans(rec, &self.delim, self.quote_aware)
     }
 
+    /// What ends row `i` in the file: empty for a last row without a line end,
+    /// None for an added row.
+    pub(crate) fn line_end(&self, i: usize) -> Option<&[u8]> {
+        (i < self.file_rows()).then(|| {
+            let bytes = self.bytes_of(i);
+            &bytes[parse::trim_eol(bytes).len()..]
+        })
+    }
+
     /// Whether the first row ends with CRLF.
     pub(crate) fn uses_crlf(&self) -> bool {
         !self.starts().is_empty() && self.bytes_of(0).ends_with(b"\r\n")

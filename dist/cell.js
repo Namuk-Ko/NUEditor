@@ -198,6 +198,15 @@ cellInput.addEventListener("input", () => {
   if (!editing.typed) { editing.typed = true; invoke("set_typing", { on: true }); }
   fitCell();
 });
+// Excel ends a copied cell with a line break that is not part of it.
+cellInput.addEventListener("paste", (e) => {
+  const text = e.clipboardData.getData("text/plain");
+  if (!editing || cellInput.readOnly || !/[\r\n]$/.test(text)) return;
+  e.preventDefault();
+  shiftEnter = true; // line breaks inside the text stay
+  document.execCommand("insertText", false, text.replace(/\r?\n$|\r$/, ""));
+  shiftEnter = false;
+});
 let shiftEnter = false;
 cellInput.addEventListener("keydown", (e) => {
   if (!editing) return;
