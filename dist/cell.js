@@ -211,7 +211,7 @@ function resumeCell(e, text) {
   cellInput.style.height = "";
   if (e.t !== state) activate(e.t);
   const selected = e.view === state.view ? e.d : -1; // else the row is elsewhere by now
-  Object.assign(state, { selected, selRow: e.selRow, activeCol: e.col, selCol: -1, ext: null });
+  Object.assign(state, { selected, selRow: e.selRow, activeCol: e.col, selCol: -1, ext: null, tabFrom: -1 });
   paintCell();
   editing = e;
   e.moves = false;
@@ -330,26 +330,30 @@ cellInput.addEventListener("keydown", (e) => {
     }
   }
 });
-// Where a key goes from the selected cell, as [rows, columns]; null if it
+// Where a key goes from the selected cell, as [rows, columns, key]; null if it
 // does something else.
 function nextCell(e, arrows) {
   if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return null;
   const back = e.shiftKey ? -1 : 1;
-  if (e.key === "Enter") return [back, 0];
-  if (e.key === "Tab") return [0, back];
+  if (e.key === "Enter") return [back, 0, e.key];
+  if (e.key === "Tab") return [0, back, e.key];
   if (!arrows || e.shiftKey) return null;
   return { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key] ?? null;
 }
 
-// Selects the cell so many rows and columns on, as far as there are any.
-function moveCell(rows, columns) {
+// Selects the cell so many rows and columns on, as far as there are any. Enter
+// goes back to the column where Tab was first pressed, to fill in row by row.
+function moveCell(rows, columns, key) {
   const { shown } = state.lay;
-  const { selected, activeCol } = state;
+  const { selected, tabFrom } = state;
   if (selected < 0) return;
   const d = Math.max(0, Math.min(dataRows() - 1, selected + rows));
+  // At the last row it stays, so as not to write over what was just typed.
+  const activeCol = key === "Enter" && d !== selected && shown.includes(tabFrom) ? tabFrom : state.activeCol;
   const at = shown.indexOf(activeCol);
   const c = at < 0 ? activeCol : shown[Math.max(0, Math.min(shown.length - 1, at + columns))];
   select(d, c);
+  if (key === "Tab") state.tabFrom = tabFrom >= 0 ? tabFrom : activeCol;
   keepRowInView(d);
   scrollToColumn(c);
 }

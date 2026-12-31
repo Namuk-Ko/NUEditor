@@ -43,6 +43,8 @@ async function openSaveDialog(replace = null) {
   askLoss(null);
   lockSave(false);
   saveDialog.showModal();
+  // Enter saves as it is. After replacing, a held Enter must not go on to that.
+  if (!replacing) $("save-ok").focus();
 }
 
 function savedName(path, delim) {

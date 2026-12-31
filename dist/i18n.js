@@ -171,7 +171,8 @@ const TEXT = {
     "allFiles": "모든 파일",
 
     "rows": "{n}행",
-    "meta": "{rows} | {size} | {enc} | 구분자 {delim}",
+    "meta": "{rows}{hidden} | {size} | {enc} | 구분자 {delim}",
+    "hiddenColumns": "숨김 {columns}",
     "tab.tip": "{path}\n다음 탭: Ctrl+Tab",
     "close.tip": "닫기 (Ctrl+W)",
     "opening": "파일 여는 중...",
@@ -467,7 +468,8 @@ const TEXT = {
     "allFiles": "All files",
 
     "rows": ({ n }) => plural(n, "row", "rows"),
-    "meta": "{rows} | {size} | {enc} | Delimiter: {delim}",
+    "meta": "{rows}{hidden} | {size} | {enc} | Delimiter: {delim}",
+    "hiddenColumns": "{columns} hidden",
     "tab.tip": "{path}\nNext tab: Ctrl+Tab",
     "close.tip": "Close (Ctrl+W)",
     "opening": "Opening the file...",

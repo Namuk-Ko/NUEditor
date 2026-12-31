@@ -23,7 +23,9 @@ async function openReplaceDialog() {
   if ($("search").value) $("r-find").value = $("search").value;
   $("r-case").checked = $("search-case").checked;
   $("r-regex").checked = $("search-regex").checked;
-  const col = $("r-col").value;
+  // A column selected as a whole is the one meant.
+  const sel = selection();
+  const col = sel?.kind === "cols" && sel.cols.length === 1 ? String(sel.cols[0]) : $("r-col").value;
   const options = [new Option(tr("allColumns"), "")];
   for (let c = 0; c < t.widths.length; c++) options.push(new Option(columnLabel(c, t), String(c)));
   $("r-col").replaceChildren(...options);
@@ -110,7 +112,7 @@ async function replaceCounted() {
     if (gen !== t.gen) return; // reopened or closed meanwhile
     takeEdit(t, r);
     const secs = ((info.ms + performance.now() - started) / 1000).toFixed(2);
-    afterEdit(t, tr("replaced", { rows: rowsText(info.rows), hits: info.hits, secs }));
+    afterEdit(t, tr("replaced", { rows: rowsText(info.rows), hits: info.hits, secs }), true);
   } catch (e) {
     lockReplace(false);
     resetCount(errorText(e), true);
@@ -130,10 +132,19 @@ async function replaceOk() {
   }
 }
 
-// The rows on screen and the selected one may have changed.
-function afterEdit(t, message) {
+// The rows on screen and the selected one may have changed. With `keep` they
+// are the same rows and columns, so they stay selected.
+function afterEdit(t, message, keep = false) {
+  const { selected, activeCol, selCol, ext } = t;
   resetCache(t);
   clearSelection(t);
+  if (keep && t === state) {
+    const last = dataRows() - 1;
+    if (selected >= 0 && last >= 0) select(Math.min(selected, last), activeCol);
+    t.selCol = selCol;
+    if (ext && ext.d <= last && selected <= last) t.ext = ext;
+    paintCell();
+  }
   setMessage(message, false, t);
   renderTabs();
   if (t === state) { hideMenu(); paintButtons(); refreshColumnSelect(); render(); }
@@ -157,13 +168,25 @@ async function undoReplace(again = false) {
       const text = row > 0 ? tr(again ? "redoneRow" : "undoneRow", { row }) : tr(again ? "redone" : "undone", { what: rowsText(1) });
       showRow(t, r.row, text);
       if (outdated) applyView("refresh", t.sort, t, text);
+      else if (row > 0) await showChange(t, row, r.row.col);
       return;
     }
     const message = tr(again ? "redone" : "undone", { what: columns ? tr("columns", { n: columns }) : rowsText(r.rows) });
-    afterEdit(t, message);
+    afterEdit(t, message, r.shape === "");
     // The rows that came back have no place in the result shown.
     if (t.view && (r.shape === "rows" || outdated)) applyView("refresh", t.sort, t, message);
   });
+}
+
+// Shows where row `row` was changed, unless the filter leaves it out.
+async function showChange(t, row, col) {
+  const { cacheGen } = t;
+  const d = t.view ? await invoke("locate", { tab: t.id, row: row - 1 + offset(t) }) : row - 1;
+  if (t !== state || cacheGen !== t.cacheGen || d === null) return;
+  // A hidden column, or a change past the part of a long cell that is compared.
+  if (!t.lay.shown.includes(col)) { scrollToRow(d); return; }
+  showCell(d, col);
+  if (document.activeElement === viewport) focusGrid();
 }
 
 function closeReplaceDialog() {

@@ -633,6 +633,8 @@ struct EditInfo {
 struct RowNow {
     id: usize,
     cells: Vec<String>,
+    /// The first column an undo changed, to show it.
+    col: Option<usize>,
 }
 
 /// `one` is the place of the only row changed.
@@ -643,7 +645,7 @@ fn edit_info(t: &Tab, e: &EditState, doc: &Document, rows: usize, one: Option<us
         undo: e.undo.len(),
         redo: e.redo.len(),
         dirty: e.dirty(doc),
-        row: one.map(|id| RowNow { id, cells: cells(id) }),
+        row: one.map(|id| RowNow { id, cells: cells(id), col: None }),
         shape: "",
         total: doc.row_count(),
         shown: lock(&t.view).rows.as_ref().map(|r| r.len()),
@@ -1035,6 +1037,8 @@ async fn undo(tab: u32, again: bool, state: State<'_, AppState>) -> Result<EditI
         let one = if let ("", [(id, _)]) = (shape, &step.rows[..]) { doc.pos_of(*id) } else { None };
         let changed = step.rows.len();
         let before = doc.row_count();
+        let cells = |doc: &Document| one.and_then(|pos| doc.rows(pos, 1, MAX_CELL_CHARS).pop()).unwrap_or_default();
+        let old = cells(&doc);
         let (edits, back) = replace::turn(&doc, step, next_version());
         if again {
             e.held += replace::step_bytes(&back);
@@ -1045,7 +1049,11 @@ async fn undo(tab: u32, again: bool, state: State<'_, AppState>) -> Result<EditI
         let doc = Arc::new(doc.with_edits(edits));
         publish(&t, doc.clone(), swap);
         let back = doc.row_count().abs_diff(before);
-        Ok(EditInfo { shape, ..edit_info(&t, &e, &doc, changed.max(back), one) })
+        let mut info = EditInfo { shape, ..edit_info(&t, &e, &doc, changed.max(back), one) };
+        if let Some(row) = &mut info.row {
+            row.col = (0..old.len().max(row.cells.len())).find(|&c| old.get(c) != row.cells.get(c));
+        }
+        Ok(info)
     })
     .await
     .map_err(|e| e.to_string())?

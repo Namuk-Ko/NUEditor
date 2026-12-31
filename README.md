@@ -89,7 +89,7 @@ On macOS, you can use Cmd instead of Ctrl.
 | Ctrl+J | Join |
 | Type on a cell | Replace its value |
 | F2, double-click a cell | Edit its value (Shift+Enter adds a line, Esc cancels) |
-| Enter, Tab | Confirm and go to the cell below or on the right (with Shift, the other way; while editing, only Tab) |
+| Enter, Tab | Confirm and go to the cell below or on the right (with Shift, the other way; while editing, only Tab). Enter after Tab goes back to the column where Tab was first pressed |
 | Delete | Clear the selected cells |
 | Ctrl+Shift+= | Add rows above the selected ones, or a column left of the selected one |
 | Ctrl+- | Delete the selected rows or columns |

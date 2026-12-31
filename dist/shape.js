@@ -84,9 +84,14 @@ async function deleteColumns(picked = null) {
   await changeDocument(t, async (current) => {
     const r = await invoke("delete_columns", { tab: t.id, cols });
     if (!current()) return;
+    const place = t.lay.shown.findIndex((c) => cols.includes(c));
     cutColumns(t, cols);
     takeEdit(t, r);
     afterEdit(t, tr("columnsDeleted", { columns: tr("columns", { n: cols.length }) }));
+    // The next column takes the place, to go on from there.
+    if (t !== state) return;
+    t.selCol = t.lay.shown[Math.min(place, t.lay.shown.length - 1)];
+    paintCell();
   });
 }
 
