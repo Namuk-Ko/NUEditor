@@ -115,9 +115,11 @@ function paintChrome() {
 function paintButtons() {
   const ready = state.totalRows > 0;
   for (const id of ["btn-find", "btn-prev"]) $(id).disabled = !ready;
-  for (const id of ["btn-save", "btn-apply", "btn-clear", "btn-replace", "btn-join"]) $(id).disabled = !ready || state.applying;
+  $("btn-apply").disabled = !ready; // works while applying, with the new conditions
+  for (const id of ["btn-save", "btn-clear", "btn-replace", "btn-join"]) $(id).disabled = !ready || state.applying;
   $("btn-undo").disabled = state.applying || state.edits.undo === 0;
   $("opt-header").disabled = state.applying;
+  paintPending();
 }
 
 // Size, rows without the header, and how the file was read.
@@ -549,6 +551,7 @@ const ERRORS = [
   [/^unsupported delimiter/, "err.badDelimiter"],
   [/^invalid regex: (.*)/s, "err.badRegex", 1],
   [/^choose a column to compare/, "err.chooseColumn"],
+  [/^not a number: (.*)/s, "err.notANumber", 1],
   [/^text is too long/, "err.tooLong"],
   [/^too many rows/, "err.tooManyRows"],
   [/^tab is closed/, "err.tabClosed"],
@@ -593,13 +596,24 @@ function errorText(e) {
 // already applied, whatever the bar shows by now. "refresh" does the same after
 // rows came back, and then says `message`.
 async function applyView(what, prevSort = state.sort, t = state, message = "") {
-  if (t.totalRows === 0 || t.applying || t.id === null || (undoing && what !== "refresh")) return;
+  if (t.totalRows === 0 || t.id === null || (undoing && what !== "refresh")) return;
+  if (t.applying) {
+    if (what !== "filter") return;
+    // The conditions changed meanwhile, so the result under way is of no use.
+    readConditions();
+    t.again = true;
+    if (["filter", "sort"].includes(t.applying)) invoke("cancel_view", { tab: t.id }).catch(() => {});
+    return;
+  }
   const prevApplied = t.applied;
   if (what === "filter") {
-    readConditions();
+    if (t === state) readConditions();
     const typed = typedFilter(t);
     if (typed && typed.conditions.some((c) => !TEXT_OPS.includes(c.op) && c.col === "")) {
       setMessage(errorText("choose a column to compare"), true, t);
+      // A sort given up for these conditions is not shown either.
+      t.sort = prevSort;
+      if (t === state) render();
       return;
     }
     t.applied = typed;
@@ -613,7 +627,8 @@ async function applyView(what, prevSort = state.sort, t = state, message = "") {
   // after that is dropped.
   const viewGen = (t.viewGen = next());
   const stale = () => viewGen !== t.viewGen;
-  t.applying = true;
+  t.applying = what;
+  let shownSort = prevSort; // of the result on screen
   if (t === state) paintButtons();
   const timer = setInterval(async () => {
     let p;
@@ -635,7 +650,8 @@ async function applyView(what, prevSort = state.sort, t = state, message = "") {
       header: t.headerOn,
     });
     if (stale()) return;
-    t.view = { count: info.count, marks: f ? filterMarks(f) : [] };
+    t.view = { count: info.count, marks: f ? filterMarks(f) : [], undo: t.edits.undo };
+    shownSort = t.sort;
     resetCache(t);
     clearSelection(t);
     t.scrollTop = 0;
@@ -643,12 +659,15 @@ async function applyView(what, prevSort = state.sort, t = state, message = "") {
     const secs = (info.ms / 1000).toFixed(2);
     const done = what === "sort" && !t.sort ? tr("sortCleared")
       : what === "sort" || !f ? tr("sorted") : tr("filterResult", { rows: rowsText(info.count) });
-    setMessage(message || tr("timed", { what: done, secs }), false, t);
+    const ordered = f && f.conditions.some((c) => ["gt", "ge", "lt", "le"].includes(c.op) && /^\s*[-+]?\d+\s*$/.test(c.value));
+    const why = what === "filter" && info.count === 0 && ordered ? `. ${tr("filterNumbersOnly")}` : "";
+    setMessage(message || tr("timed", { what: done, secs }) + why, false, t);
   } catch (e) {
     if (stale()) return;
     // The result shown lacks the rows that came back.
     if (what === "refresh") { clearView(t, tr("viewCleared")); return; }
     // The backend keeps the previous result, so the conditions go back too.
+    if (t.again && String(e) === "cancelled") { t.applied = prevApplied; return; }
     t.sort = prevSort;
     t.applied = prevApplied;
     if (what === "header") {
@@ -666,6 +685,7 @@ async function applyView(what, prevSort = state.sort, t = state, message = "") {
     t.applying = false;
     setProgress(0, t);
     if (t === state) { paintButtons(); render(); }
+    if (t.again) { t.again = false; applyView("filter", shownSort, t); }
   }
 }
 
@@ -674,6 +694,7 @@ async function applyView(what, prevSort = state.sort, t = state, message = "") {
 function abandonApply(t) {
   t.viewGen = next();
   t.applying = false;
+  t.again = false;
   setProgress(0, t);
   if (t === state) paintButtons();
 }
@@ -691,6 +712,7 @@ async function clearView(t, message) {
   if (t === state) {
     hideMenu();
     viewport.scrollTop = 0;
+    paintPending();
     render();
   }
 }
@@ -834,7 +856,10 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (!menu.hidden) hideMenu();
     else if (document.activeElement === $("delim-custom")) $("delim-custom").blur();
-    else if (state.applying) invoke("cancel_view", { tab: state.id }).catch(() => {});
+    else if (state.applying) {
+      state.again = false;
+      invoke("cancel_view", { tab: state.id }).catch(() => {});
+    }
     return;
   }
   if (mod && key === "o") { e.preventDefault(); pickAndOpen(); }
@@ -853,6 +878,7 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "F2") { e.preventDefault(); cellInput.focus(); }
   else if (e.key === "F3") { e.preventDefault(); findNext(e.shiftKey); }
   else if (typing()) { /* leave keys to the focused field */ }
+  else if (mod && (key === "y" || (key === "z" && e.shiftKey))) { e.preventDefault(); setMessage(tr("noRedo")); }
   else if (mod && key === "z") { e.preventDefault(); undoReplace(); }
   // Ctrl+C copies the selection unless the user selected text to copy.
   else if (mod && key === "c" && selection() && window.getSelection().isCollapsed) {

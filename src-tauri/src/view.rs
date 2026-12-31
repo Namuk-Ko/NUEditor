@@ -188,6 +188,27 @@ fn is_grouped(s: &str) -> bool {
     n > 0
 }
 
+/// Whether an ordering condition has a value such as `500,000 won` for a column
+/// of numbers. By their text, 58,000 would come after it.
+fn compares_numbers_with_text(doc: &Document, first: usize, f: &Filter) -> bool {
+    const SAMPLE: usize = 1000;
+    let Some(column) = f.column else { return false };
+    if !matches!(f.op, Op::Gt | Op::Ge | Op::Lt | Op::Le) || f.value.trim().is_empty() || parse_num(f.value.as_bytes()).is_some() {
+        return false;
+    }
+    let step = (doc.row_count().saturating_sub(first) / SAMPLE).max(1);
+    let (mut filled, mut numbers) = (0, 0);
+    for p in (first..doc.row_count()).step_by(step) {
+        let raw = doc.cell_raw(doc.id_at(p), column).unwrap_or(b"");
+        let value = parse::cell_value(raw, doc.quote_aware);
+        if !value.trim_ascii().is_empty() {
+            filled += 1;
+            numbers += usize::from(parse_num(&value).is_some());
+        }
+    }
+    numbers * 2 > filled
+}
+
 /// One condition, ready to test rows of `doc`.
 struct Condition<'a> {
     doc: &'a Document,
@@ -233,6 +254,9 @@ pub fn filter(
     let n = doc.row_count();
     if doc.id_end() > u32::MAX as usize {
         return Err("too many rows to filter".into());
+    }
+    if let Some(c) = f.conditions.iter().find(|c| compares_numbers_with_text(doc, first, c)) {
+        return Err(format!("not a number: {}", c.value));
     }
     let patterns = f.conditions.iter().map(|c| Pattern::new(doc.enc, c)).collect::<Result<Vec<_>, _>>()?;
     let conditions: Vec<_> =
@@ -425,6 +449,18 @@ mod tests {
     }
 
     const PEOPLE: &[u8] = b"name,city,amount\nkim,Seoul,1200\nlee,Busan,90\npark,seoul,\"1,500\"\nchoi,Seoul,abc\n";
+
+    #[test]
+    fn a_column_of_numbers_is_not_compared_as_text() {
+        let d = open(b"n,date,mixed\n\"58,000\",2026-01-02,1\n\"600,000\",2026-02-03,x\n,2026-03-04,y\n");
+        for value in ["500,000won", "50 k"] {
+            assert!(run(&d, Some(0), Op::Ge, value).unwrap_err().starts_with("not a number"), "{value}");
+        }
+        assert_eq!(run(&d, Some(0), Op::Ge, "500,000").unwrap(), vec![2]);
+        assert_eq!(run(&d, Some(1), Op::Ge, "2026-02").unwrap(), vec![2, 3]);
+        assert_eq!(run(&d, Some(2), Op::Ge, "x").unwrap(), vec![2, 3]);
+        assert!(run(&d, Some(0), Op::Eq, "58,000won").unwrap().is_empty());
+    }
 
     #[test]
     fn conditions_hold_together_or_one_at_a_time() {

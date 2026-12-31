@@ -17,6 +17,17 @@ function typedFilter(t) {
   return { conditions, any: t.filterAny && conditions.length > 1 };
 }
 
+// Whether the bar shows other conditions than those applied.
+const isPending = (t) => t.totalRows > 0 && JSON.stringify(typedFilter(t)) !== JSON.stringify(t.applied);
+
+function paintPending() {
+  const pending = isPending(state);
+  $("btn-apply").classList.toggle("pending", pending);
+  $("btn-apply").title = tr(pending ? "filterPending" : "apply.tip");
+  $("f-hint").textContent = tr(pending ? "filterPending" : "filter.hint");
+  $("f-hint").classList.toggle("pending", pending);
+}
+
 // Same, as the backend takes it.
 const filterRequest = (f) => ({
   any: f.any,
@@ -72,6 +83,7 @@ function paintFilters() {
   const focused = conditionRows().indexOf(document.activeElement.closest(".f-row"));
   if (focused >= 0) state.filterCur = focused;
   refreshColumnSelect();
+  paintPending();
 }
 
 // Case only matters where text is tested for being the same.
@@ -105,6 +117,7 @@ function readCondition(row) {
   };
   state.filters[conditionRows().indexOf(row)] = f;
   paintCase(row, f);
+  paintPending();
 }
 
 // Takes the conditions as shown. A column the file no longer has shows as the
@@ -124,6 +137,7 @@ function setFilterColumn(c) {
   const f = state.filters[state.filterCur];
   f.col = String(c);
   paintColumn(conditionRows()[state.filterCur].querySelector(".f-col"), f);
+  paintPending();
 }
 
 const filterInput = () => conditionRows()[state.filterCur].querySelector(".f-value");
@@ -146,7 +160,7 @@ function removeCondition(i) {
 
 // Back to one condition without a value.
 function resetFilters() {
-  state.filters = [{ ...state.filters[0], value: "" }];
+  state.filters = [{ ...state.filters[0], op: "contains", value: "" }];
   state.filterAny = false;
   state.filterCur = 0;
   paintFilters();
@@ -161,7 +175,7 @@ $("f-conds").addEventListener("click", (e) => {
   if (e.target.matches(".f-remove")) removeCondition(conditionRows().indexOf(rowOf(e)));
 });
 $("f-conds").addEventListener("keydown", (e) => {
-  if (e.target.matches(".f-value") && isEnter(e)) applyView("filter");
+  if (e.target.matches(".f-value, .f-case") && isEnter(e)) applyView("filter");
 });
-$("f-any").addEventListener("change", () => { state.filterAny = $("f-any").value === "any"; });
+$("f-any").addEventListener("change", () => { state.filterAny = $("f-any").value === "any"; paintPending(); });
 $("btn-add").addEventListener("click", addCondition);

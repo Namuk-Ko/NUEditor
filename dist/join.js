@@ -63,6 +63,7 @@ async function openJoinDialog() {
   $("j-zeros").checked = false;
   $("j-inner").value = "";
   $("j-first").value = "";
+  $("j-pending").hidden = !isPending(t);
   $("j-view-row").hidden = t.view === null;
   $("j-view").checked = t.view !== null;
   if (t.view) $("j-view-count").textContent = rowsText(t.view.count);
